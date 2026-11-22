@@ -1,9 +1,14 @@
 import AppKit
+import CryptoKit
 import ImageIO
+import UniformTypeIdentifiers
 
 /// How many pixels a picture needs to look sharp at a size on this screen.
 enum PictureSize {
     static func pixels(points: CGFloat, scale: CGFloat) -> Int { Int((points * scale).rounded(.up)) }
+
+    /// The widest a card in the grid gets: its column is at least 120 points, so never twice that.
+    static let card: CGFloat = 240
 
     /// For a picture whose longest side is shown at `points` on the main screen.
     static func pixels(points: CGFloat) -> Int { pixels(points: points, scale: NSScreen.main?.backingScaleFactor ?? 2) }
@@ -12,7 +17,16 @@ enum PictureSize {
 /// Pictures for the card view, read once at the size they're shown and kept until the file changes.
 /// Reads the disk and decodes there and then, so not for the main thread: drawing them later costs nothing.
 final class CardPictures {
-    static let shared = CardPictures()
+    static let shared = CardPictures(diskCache: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Plugin Sorter/Thumbnails", isDirectory: true))
+
+    /// Where pictures read once are kept at the size they were asked for: decoding a big PNG takes tens of
+    /// milliseconds, reading the small copy a few. Nil keeps them in memory only.
+    private let diskCache: URL?
+
+    init(diskCache: URL? = nil) {
+        self.diskCache = diskCache
+    }
 
     private final class Entry {
         let modified: Date
@@ -39,17 +53,58 @@ final class CardPictures {
             return nil
         }
         if let entry = cache.object(forKey: key), entry.modified == modified { return entry.image }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary)
-        else { return nil }
+        let copy = diskCopy(of: url, maxPixels: maxPixels, modified: modified)
+        var cgImage = copy.flatMap(readCopy)
+        if cgImage == nil {
+            // No copy yet, or a broken one: decode the picture itself and write the copy (again)
+            cgImage = decode(url, maxPixels: maxPixels)
+            if let copy = copy, let decoded = cgImage { save(decoded, to: copy) }
+        }
+        guard let cgImage = cgImage else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: CGFloat(cgImage.width) / 2, height: CGFloat(cgImage.height) / 2))
         cache.setObject(Entry(modified: modified, image: image), forKey: key, cost: cgImage.bytesPerRow * cgImage.height)
         return image
+    }
+
+    private func decode(_ url: URL, maxPixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary)
+    }
+
+    /// The small copy's file: named after the picture's path, the size and the picture's date, so a retaken
+    /// picture never finds the old copy.
+    private func diskCopy(of url: URL, maxPixels: Int, modified: Date) -> URL? {
+        guard let diskCache = diskCache else { return nil }
+        return diskCache.appendingPathComponent("\(copyPrefix(url, maxPixels))\(Int((modified.timeIntervalSince1970 * 1000).rounded())).png")
+    }
+
+    private func copyPrefix(_ url: URL, _ maxPixels: Int) -> String {
+        let hash = SHA256.hash(data: Data(url.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(hash)-\(maxPixels)-"
+    }
+
+    private func readCopy(_ copy: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(copy as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    /// Writes the copy and drops older ones of the same picture at the same size.
+    private func save(_ image: CGImage, to copy: URL) {
+        let folder = copy.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sameSize = copy.lastPathComponent.components(separatedBy: "-").prefix(2).joined(separator: "-") + "-"
+        for old in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where old.hasPrefix(sameSize) && old != copy.lastPathComponent {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(old))
+        }
+        guard let destination = CGImageDestinationCreateWithURL(copy as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationFinalize(destination)
     }
 }
 
@@ -68,6 +123,8 @@ final class PictureLoader {
     private let read: (URL, Int) -> NSImage?
     private let queue = DispatchQueue(label: "plugin-sorter.pictures", qos: .userInitiated)
     private var waiting: [Request] = []
+    /// Pictures to read ahead, so they're ready before the list gets to them. Only when nothing on screen waits.
+    private var warming: [(url: URL, maxPixels: Int)] = []
     private var nextID = 0
     private var reading = false
 
@@ -87,14 +144,29 @@ final class PictureLoader {
         waiting.removeAll { $0.id == id }
     }
 
+    /// Reads these ahead, behind anything asked for by a card. Replaces the list of an earlier call.
+    func warm(_ urls: [URL], maxPixels: Int) {
+        warming = urls.map { ($0, maxPixels) }
+        next()
+    }
+
     private func next() {
-        guard !reading, let request = waiting.popLast() else { return }
+        guard !reading else { return }
+        let url: URL, maxPixels: Int, done: (NSImage?) -> Void
+        if let request = waiting.popLast() {
+            (url, maxPixels, done) = (request.url, request.maxPixels, request.done)
+        } else if !warming.isEmpty {
+            (url, maxPixels) = warming.removeFirst()
+            done = { _ in }
+        } else {
+            return
+        }
         reading = true
         queue.async {
-            let image = self.read(request.url, request.maxPixels)
+            let image = self.read(url, maxPixels)
             DispatchQueue.main.async {
                 self.reading = false
-                request.done(image)
+                done(image)
                 self.next()
             }
         }

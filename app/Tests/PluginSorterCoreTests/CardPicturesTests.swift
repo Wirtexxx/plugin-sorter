@@ -95,3 +95,28 @@ extension CardPicturesTests {
         #expect(PictureSize.pixels(points: 160, scale: 1.5) == 240)
     }
 }
+
+extension CardPicturesTests {
+    @Test func aPictureReadOnceComesFromTheDiskNextTime() throws {
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        let url = try writePicture("big.png", width: 2000, height: 1000, modified: date)
+        let cache = dir.path("thumbs")
+        _ = CardPictures(diskCache: cache).image(at: url, maxPixels: 400)
+        // The original can't be decoded any more, but hasn't changed as far as its date says
+        try Data("not a picture".utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        let rep = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400)?.representations.first)
+        #expect(rep.pixelsWide == 400)
+    }
+
+    @Test func aRetakenPictureIsNotTakenFromTheDisk() throws {
+        let url = try writePicture("a.png", width: 800, modified: Date(timeIntervalSince1970: 1_000_000))
+        let cache = dir.path("thumbs")
+        _ = CardPictures(diskCache: cache).image(at: url, maxPixels: 400)
+        _ = try writePicture("a.png", width: 300, modified: Date(timeIntervalSince1970: 2_000_000))
+        let rep = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400)?.representations.first)
+        #expect(rep.pixelsWide == 300)
+        // The old copy goes: the folder doesn't grow with every retake
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
+    }
+}

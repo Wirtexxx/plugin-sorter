@@ -146,6 +146,8 @@ final class AppModel: ObservableObject {
     /// The plugin of the uninstall running now.
     private var uninstalling: String?
     private let refreshes = Debouncer(delay: 0.3)
+    /// Reads the cards' pictures ahead once things have settled, so scrolling finds them ready.
+    private let warmings = Debouncer(delay: 1)
     /// Whether the window coming back needs a rescan, from the plugin and FL folders' dates.
     private var gate = RefreshGate()
     private let stamps = DispatchQueue(label: "plugin-sorter.stamps", qos: .utility)
@@ -195,6 +197,11 @@ final class AppModel: ObservableObject {
         favorites.$favorites.sink(receiveValue: forgetTargets).store(in: &bag)
         favorites.$availability.sink(receiveValue: forgetTargets).store(in: &bag)
         pictures.objectWillChange.sink(receiveValue: forgetTargets).store(in: &bag)
+        let warm: (Any) -> Void = { [weak self] _ in self?.warmings.schedule { self?.warmPictures() } }
+        manager.$plugins.sink(receiveValue: warm).store(in: &bag)
+        favorites.$favorites.sink(receiveValue: warm).store(in: &bag)
+        pictures.$plugins.sink(receiveValue: warm).store(in: &bag)
+        pictures.$localKeys.sink(receiveValue: warm).store(in: &bag)
         // Right away, not on the next run loop pass: a redraw must never see rows older than the data
         let forget: (Any) -> Void = { [weak self] _ in
             self?.cachedRows = nil
@@ -400,6 +407,12 @@ final class AppModel: ObservableObject {
                 self.refresh(stamp: stamp)
             }
         }
+    }
+
+    /// Every card's picture at the grid's size, read in the background behind what's on screen.
+    private func warmPictures() {
+        PictureLoader.shared.warm(allRows.compactMap { artwork(of: $0)?.url },
+                                  maxPixels: PictureSize.pixels(points: PictureSize.card))
     }
 
     /// Rescans everything.

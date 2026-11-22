@@ -94,7 +94,7 @@ struct PluginCardView: View, Equatable {
         let art = model.artwork(of: row)
         return VStack(alignment: .leading, spacing: 0) {
             CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: 320)
+                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: PictureSize.card)
                 .id(art?.url)
                 .overlay(LED(level: model.level(of: row), running: isRunning, label: t.level(model.level(of: row)))
                     .frame(width: 18, height: 18)

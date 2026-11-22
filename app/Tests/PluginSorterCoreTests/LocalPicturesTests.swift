@@ -206,6 +206,27 @@ struct PictureLoaderTests {
         #expect(order.urls == [urls[0], urls[3], urls[1]])
     }
 
+    @Test @MainActor func warmingWaitsBehindCardsOnScreen() async throws {
+        let dir = try TempDir()
+        let warm = (0..<3).map { dir.path("warm\($0).png") }
+        let shown = dir.path("shown.png")
+        let order = Recorder()
+        let gate = DispatchSemaphore(value: 0)
+        let loader = PictureLoader { url, _ in
+            if url == warm[0] { gate.wait() }
+            order.add(url)
+            return nil
+        }
+        loader.warm(warm, maxPixels: 64)                       // busy with the first one
+        try await Task.sleep(nanoseconds: 20_000_000)
+        var shownDone = false
+        _ = loader.load(shown, maxPixels: 64) { _ in shownDone = true }
+        gate.signal()
+        await wait { order.urls.count == 4 }
+        #expect(shownDone)
+        #expect(order.urls == [warm[0], shown, warm[1], warm[2]])
+    }
+
     private final class Recorder {
         private let lock = NSLock()
         private var seen: [URL] = []
