@@ -28,6 +28,22 @@ struct FolderStampTests {
         #expect(stamp() != before)
     }
 
+    @Test func aPluginTwoFoldersBelowItsFormatChangesTheAppStamp() throws {
+        try folder("root/VST/Vendor/Sub")
+        let take = { FolderStamp.take([(url: self.dir.path("root"), depth: FolderStamp.pluginDepth)]) }
+        let before = take()
+        try FileManager.default.createDirectory(at: dir.path("root/VST/Vendor/Sub/X.vst"), withIntermediateDirectories: true)
+        #expect(take() != before)
+    }
+
+    @Test func aFavouriteInANestedCategoryChangesTheAppStamp() throws {
+        try folder("fl/Effects/A/B")
+        let take = { FolderStamp.take([(url: self.dir.path("fl"), depth: FolderStamp.flDepth)]) }
+        let before = take()
+        try Data().write(to: dir.path("fl/Effects/A/B/x.fst"))
+        #expect(take() != before)
+    }
+
     @Test func insideABundleIsNotWalked() throws {
         try folder("root/VST3/A.vst3/Contents")
         let keys = FolderStamp.take([(url: dir.path("root"), depth: 5)]).keys

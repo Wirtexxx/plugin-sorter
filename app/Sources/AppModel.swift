@@ -397,18 +397,23 @@ final class AppModel: ObservableObject {
             let stamp = FolderStamp.take(FolderStamp.appPlaces)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.gate.needsScan(stamp, now: Date()) else { return }
-                self.refresh()
+                self.refresh(stamp: stamp)
             }
         }
     }
 
     /// Rescans everything.
     func refresh() {
-        guard !Helper.isHelper() else { return }
         stamps.async {
             let stamp = FolderStamp.take(FolderStamp.appPlaces)
-            DispatchQueue.main.async { [weak self] in self?.gate.scanned(stamp, at: Date()) }
+            DispatchQueue.main.async { [weak self] in self?.refresh(stamp: stamp) }
         }
+    }
+
+    /// `stamp` was taken before the scans start, so whatever lands while they run changes the next stamp.
+    private func refresh(stamp: [String: Date]) {
+        guard !Helper.isHelper() else { return }
+        gate.scanned(stamp, at: Date())
         findFL()
         manager.scan()
         favorites.scan()

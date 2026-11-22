@@ -3,6 +3,11 @@ import Foundation
 /// Modification dates of the folders the scans read, a few levels deep: adding or removing a plugin
 /// changes the date of the folder it's in. Cheap: folders only, and never inside a plugin bundle.
 enum FolderStamp {
+    /// How deep the plugin roots are watched: root/VST/Vendor/Sub, and root/Disabled/VST3/Vendor.
+    static let pluginDepth = 3
+    /// How deep FL's plugin database is watched: root/Installed/Effects/VST3, and favourites in nested categories.
+    static let flDepth = 3
+
     private static let bundleExtensions: Set<String> = ["vst", "vst3", "component", "clap"]
 
     /// Each folder's path and date, down to `depth` levels below each place. Missing places are left out.
@@ -12,9 +17,9 @@ enum FolderStamp {
         return stamp
     }
 
-    /// The plugin roots (depth 2: root/VST3/Vendor) and FL's plugin database (depth 3: root/Installed/Effects/VST3).
+    /// The plugin roots and FL's plugin database, as deep as `pluginDepth` and `flDepth`.
     static var appPlaces: [(url: URL, depth: Int)] {
-        [(PluginInventory.root, 2), (PluginInventory.userRoot, 2), (FLDatabase.root, 3)]
+        [(PluginInventory.root, pluginDepth), (PluginInventory.userRoot, pluginDepth), (FLDatabase.root, flDepth)]
     }
 
     private static func add(_ url: URL, depth: Int, to stamp: inout [String: Date]) {
