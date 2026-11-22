@@ -22,14 +22,14 @@ final class FLLibrary: ObservableObject {
     /// The first scan has finished, so `plugins` says what is really there.
     @Published private var scanned = false
     var loaded: Bool { demo || scanned }
-    @Published var progress = 0.0
-    @Published var current = ""
     @Published var status: FLStatus = .idle
     /// Plugins with a screenshot of the app's own, kept here because the window asks on every redraw.
     @Published private(set) var localKeys: Set<String> = []
     /// How far a job that opens plugins one by one has got. These can be stopped.
-    @Published private(set) var capture: CheckProgress?
-    var capturingAll: Bool { capture != nil }
+    @Published private(set) var capturing = false
+    var capturingAll: Bool { capturing }
+    /// Each step of the running job, watched only by the lines that show it.
+    let live = LiveProgress()
     /// The running job reads the shared database rather than opening plugins.
     @Published private(set) var downloading = false
     /// Asked to stop; the plugin open now still finishes. Only touched on the main thread.
@@ -109,9 +109,10 @@ final class FLLibrary: ObservableObject {
         guard !busy else { return }
         guard !targets.isEmpty else { next?(); return }
         busy = true
-        capture = CheckProgress(done: 0, total: targets.count, current: "")
+        capturing = true
+        live.step = CheckProgress(done: 0, total: targets.count, current: "")
         stopRequested = false
-        progress = 0
+        live.fraction = 0
         queue.async {
             let shoot = self.shooter ?? Self.realShooter()
             var shots = 0
@@ -119,9 +120,8 @@ final class FLLibrary: ObservableObject {
             for (n, plugin) in targets.enumerated() {
                 if DispatchQueue.main.sync(execute: { self.stopRequested }) { break }
                 DispatchQueue.main.async {
-                    self.current = plugin.name
-                    self.progress = Double(n) / Double(targets.count)
-                    self.capture = CheckProgress(done: n, total: targets.count, current: plugin.name)
+                    self.live.fraction = Double(n) / Double(targets.count)
+                    self.live.step = CheckProgress(done: n, total: targets.count, current: plugin.name)
                 }
                 if let png = shoot(plugin), (try? self.local.save(png, for: plugin.key)) != nil {
                     shots += 1
@@ -133,8 +133,8 @@ final class FLLibrary: ObservableObject {
             self.local.noteFailures(failed)
             DispatchQueue.main.async {
                 self.busy = false
-                self.capture = nil
-                self.current = ""
+                self.capturing = false
+                self.live.step = nil
                 self.status = .captured(shots: shots, failed: failed.map(\.name))
                 if !self.stopRequested { next?() }
             }
@@ -158,8 +158,9 @@ final class FLLibrary: ObservableObject {
         guard !wanted.isEmpty else { next(); return }
         busy = true
         downloading = true
+        capturing = true
         stopRequested = false
-        progress = 0
+        live.fraction = 0
         queue.async {
             let indexData = self.fetch(PictureDatabase.indexURL)
             let index = indexData.flatMap(PictureIndex.parse)
@@ -173,8 +174,8 @@ final class FLLibrary: ObservableObject {
             for (n, item) in plan.enumerated() {
                 if DispatchQueue.main.sync(execute: { self.stopRequested }) { break }
                 DispatchQueue.main.async {
-                    self.progress = Double(n) / Double(plan.count)
-                    self.capture = CheckProgress(done: n, total: plan.count, current: "")
+                    self.live.fraction = Double(n) / Double(plan.count)
+                    self.live.step = CheckProgress(done: n, total: plan.count, current: "")
                 }
                 guard let url = PictureDatabase.url(of: item.entry), let data = self.fetch(url),
                       Self.sha256(data) == item.entry.sha256, NSImage(data: data) != nil,
@@ -184,7 +185,8 @@ final class FLLibrary: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 self.downloading = false
-                self.capture = nil
+                self.capturing = false
+                self.live.step = nil
                 // Said out loud: a silent fallback to capturing looked like the database had nothing
                 self.databaseUnreachable = indexData == nil
                 if indexData == nil { self.status = .databaseUnreachable }
@@ -198,8 +200,9 @@ final class FLLibrary: ObservableObject {
     func exportForDatabase(_ plugins: [ManagedPlugin], waves: [FLPlugin], into folder: URL) {
         guard !busy else { return }
         busy = true
+        capturing = true
         stopRequested = false
-        progress = 0
+        live.fraction = 0
         queue.async {
             let have = (try? Data(contentsOf: folder.appendingPathComponent("index.json"))).flatMap(PictureIndex.parse)
             let components = PluginCapture.components()
@@ -215,9 +218,8 @@ final class FLLibrary: ObservableObject {
             for (n, job) in jobs.enumerated() {
                 if DispatchQueue.main.sync(execute: { self.stopRequested }) { break }
                 DispatchQueue.main.async {
-                    self.current = job.name
-                    self.progress = Double(n) / Double(jobs.count)
-                    self.capture = CheckProgress(done: n, total: jobs.count, current: job.name)
+                    self.live.fraction = Double(n) / Double(jobs.count)
+                    self.live.step = CheckProgress(done: n, total: jobs.count, current: job.name)
                 }
                 let size = Int(Thumbnail.databaseSize.width)
                 if let component = job.component, let png = PluginCapture.capture(component, maxSide: size) {
@@ -230,8 +232,8 @@ final class FLLibrary: ObservableObject {
             let result = Result { try PictureExport.export(shots, into: folder) }
             DispatchQueue.main.async {
                 self.busy = false
-                self.capture = nil
-                self.current = ""
+                self.capturing = false
+                self.live.step = nil
                 switch result {
                 case .success(let written): self.status = .captured(shots: written, failed: failed)
                 case .failure(let error):   self.status = .failed(error.localizedDescription)
@@ -297,10 +299,10 @@ final class FLLibrary: ObservableObject {
     func generate(_ targets: [FLPlugin], screenshots: Bool, local: [String: URL] = [:]) {
         guard !busy, !targets.isEmpty else { return }
         busy = true
-        progress = 0
+        live.fraction = 0
         // Only a run that opens plugins takes long enough to need stopping
         let stoppable = screenshots && targets.count > 1
-        if stoppable { capture = CheckProgress(done: 0, total: targets.count, current: "") }
+        capturing = stoppable
         stopRequested = false
         queue.async {
             let components = screenshots ? PluginCapture.components() : []
@@ -308,9 +310,8 @@ final class FLLibrary: ObservableObject {
             for (n, plugin) in targets.enumerated() {
                 if DispatchQueue.main.sync(execute: { self.stopRequested }) { break }
                 DispatchQueue.main.async {
-                    self.current = plugin.title
-                    self.progress = Double(n) / Double(targets.count)
-                    if stoppable { self.capture = CheckProgress(done: n, total: targets.count, current: plugin.title) }
+                    self.live.fraction = Double(n) / Double(targets.count)
+                    self.live.step = CheckProgress(done: n, total: targets.count, current: plugin.title)
                 }
                 var shot = local[plugin.id].flatMap { NSImage(contentsOf: $0) }
                 if shot == nil, screenshots, let component = PluginCapture.match(plugin, in: components),
@@ -329,8 +330,8 @@ final class FLLibrary: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.busy = false
-                self.capture = nil
-                self.current = ""
+                self.capturing = false
+                self.live.step = nil
                 self.status = .done(shots: shots, cards: cards, failed: failed)
                 self.scan()
             }

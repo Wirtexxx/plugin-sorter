@@ -108,6 +108,23 @@ struct FailedShotsTests {
         #expect(library.localKeys.count < 50)
     }
 
+    @Test @MainActor func captureStepsDoNotRedrawTheWindow() async {
+        // Plugins that give no picture: the only changes left are the steps themselves
+        let library = FLLibrary(demo: true, local: LocalPictures(directory: dir.path("p")), shooter: { _ in nil })
+        var changes = 0
+        let watch = library.objectWillChange.sink { changes += 1 }
+        var steps = 0
+        let watchSteps = library.live.$step.dropFirst().sink { _ in steps += 1 }
+        library.captureAll((0..<10).map { plugin("p\($0)") })
+        #expect(library.capturing)
+        await wait { !library.busy }
+        #expect(steps >= 10)
+        #expect(changes < 10)
+        #expect(!library.capturing)
+        #expect(library.live.step == nil)
+        _ = (watch, watchSteps)
+    }
+
     @Test func aWaveShellIsNotOnePluginToPhotograph() {
         let shell = ManagedPlugin(key: "shell", name: "WaveShell1-AU 17.1", vendor: "Waves", bundles: plugin("shell").bundles)
         let targets = LocalPictures.targets([shell, plugin("au")], skipping: [])

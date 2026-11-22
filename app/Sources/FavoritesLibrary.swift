@@ -43,8 +43,8 @@ final class FavoritesLibrary: ObservableObject {
     @Published private var scanned = false
     var loaded: Bool { demo || scanned }
     @Published var status: FavoritesStatus = .idle
-    /// The plugin being read while sorting by category.
-    @Published private(set) var current = ""
+    /// The plugin being read while sorting by category, watched only by the line that shows it.
+    let live = LiveProgress()
 
     private let backup: FavoriteBackup
     private let journal: CategoryJournal
@@ -162,13 +162,13 @@ final class FavoritesLibrary: ObservableObject {
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: bundles.count) { n in
                 let bundle = bundles[n]
-                DispatchQueue.main.async { self.current = bundle.url.deletingPathExtension().lastPathComponent }
+                DispatchQueue.main.async { self.live.step = CheckProgress(done: 0, total: 0, current: bundle.url.deletingPathExtension().lastPathComponent) }
                 let tags = self.tags.tags(bundle.format, bundle.url)
                 lock.lock()
                 found[bundle.url] = tags
                 lock.unlock()
             }
-            DispatchQueue.main.async { self.current = "" }
+            DispatchQueue.main.async { self.live.step = nil }
 
             var moved = 0
             for favorite in targets {

@@ -44,7 +44,9 @@ final class ManagerLibrary: ObservableObject {
     private var sizeGeneration = 0
 
     /// Set while the background check runs.
-    @Published private(set) var checking: CheckProgress?
+    @Published private(set) var isChecking = false
+    /// The plugin being checked now, watched only by the line that shows it.
+    let live = LiveProgress()
 
     private let queue = DispatchQueue(label: "plugin-sorter.manager", qos: .userInitiated)
     private let checkQueue = DispatchQueue(label: "plugin-sorter.checks", qos: .utility)
@@ -281,14 +283,16 @@ final class ManagerLibrary: ObservableObject {
     private func checkNext() {
         guard !queued.isEmpty else {
             checkRunning = false
-            checking = nil
+            isChecking = false
+            live.step = nil
             return
         }
         checkRunning = true
         let bundle = queued.removeFirst()
         results[bundle.id] = .running
-        checking = CheckProgress(done: batchDone, total: batchTotal,
-                                 current: bundle.url.deletingPathExtension().lastPathComponent)
+        if !isChecking { isChecking = true }
+        live.step = CheckProgress(done: batchDone, total: batchTotal,
+                                  current: bundle.url.deletingPathExtension().lastPathComponent)
         checkQueue.async {
             let gone = !FileManager.default.fileExists(atPath: bundle.url.path)
             let issues = gone ? nil : self.checker(bundle)

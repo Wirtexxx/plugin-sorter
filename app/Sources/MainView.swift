@@ -143,14 +143,16 @@ struct MainView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
-            if let checking = model.manager.checking {
-                progressLine(t("main.checking", checking.done + 1, checking.total, checking.current), checking)
+            if model.manager.isChecking {
+                ProgressLine(live: model.manager.live,
+                             label: { t("main.checking", $0.done + 1, $0.total, $0.current) }) { EmptyView() }
             }
-            if let capture = model.pictures.capture {
-                let label = model.pictures.downloading
-                    ? t("main.downloading", capture.done + 1, capture.total)
-                    : t("main.capturing", capture.done + 1, capture.total, capture.current)
-                progressLine(label, capture) {
+            if model.pictures.capturing {
+                let downloading = model.pictures.downloading
+                ProgressLine(live: model.pictures.live, label: { step in
+                    downloading ? t("main.downloading", step.done + 1, step.total)
+                        : t("main.capturing", step.done + 1, step.total, step.current)
+                }) {
                     let stopping = model.pictures.stopRequested
                     Button(t(stopping ? "main.stopping" : "gear.stopPictures")) { model.pictures.stopCapture() }
                         .buttonStyle(PillButtonStyle(compact: true))
@@ -323,31 +325,6 @@ struct MainView: View {
         menu.performActionForItem(at: item)
     }
 
-    private func progressLine<Accessory: View>(_ text: String, _ progress: CheckProgress,
-                                               @ViewBuilder accessory: () -> Accessory = { EmptyView() }) -> some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text(text)
-                    .font(.system(size: 12))
-                    .foregroundColor(.label)
-                    .lineLimit(1)
-                Spacer()
-                accessory()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.inset)
-                    Capsule()
-                        .fill(accentGradient)
-                        .frame(width: max(4, geo.size.width * CGFloat(progress.done) / CGFloat(max(progress.total, 1))))
-                }
-            }
-            .frame(height: 3)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-    }
-
     // MARK: - List
 
     private var list: some View {
@@ -485,5 +462,45 @@ struct MainView: View {
             }
         }
         .buttonStyle(PointerButtonStyle())
+    }
+}
+
+/// A job's progress under the filters. It watches only the job's steps, so the window isn't drawn
+/// again for each of them.
+private struct ProgressLine<Accessory: View>: View {
+    @ObservedObject var live: LiveProgress
+    let label: (CheckProgress) -> String
+    let accessory: Accessory
+
+    init(live: LiveProgress, label: @escaping (CheckProgress) -> String, @ViewBuilder accessory: () -> Accessory) {
+        self.live = live
+        self.label = label
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        if let progress = live.step {
+            VStack(spacing: 6) {
+                HStack {
+                    Text(label(progress))
+                        .font(.system(size: 12))
+                        .foregroundColor(.label)
+                        .lineLimit(1)
+                    Spacer()
+                    accessory
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.inset)
+                        Capsule()
+                            .fill(accentGradient)
+                            .frame(width: max(4, geo.size.width * CGFloat(progress.done) / CGFloat(max(progress.total, 1))))
+                    }
+                }
+                .frame(height: 3)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
     }
 }
