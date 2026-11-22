@@ -266,6 +266,30 @@ private func plugin(_ bundles: [PluginBundle]) -> ManagedPlugin {
         return model
     }
 
+    @Test @MainActor func aBurstOfChangesRedrawsOnce() async throws {
+        let model = model()
+        var sent = 0
+        let watch = model.objectWillChange.sink { sent += 1 }
+        for _ in 0..<50 { model.manager.objectWillChange.send() }
+        #expect(sent == 1)                // the first change shows at once
+        await wait { sent == 2 }          // the rest of the burst still gets through, once
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(sent == 2)
+        model.labels.objectWillChange.send()
+        #expect(sent == 3)                // a change after a quiet spell shows at once
+        _ = watch
+    }
+
+    @Test @MainActor func gearMenuTargetsAreBuiltOnce() {
+        let model = model()
+        _ = model.shotTargets
+        _ = model.shotTargets
+        #expect(model.shotTargetBuilds == 1)
+        model.manager.plugins = model.manager.plugins
+        _ = model.shotTargets
+        #expect(model.shotTargetBuilds == 2)
+    }
+
     @Test func noFLDatabaseMeansNoFLInTheWindow() {
         #expect(!model().usesFL)
     }

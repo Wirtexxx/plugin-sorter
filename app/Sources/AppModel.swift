@@ -146,6 +146,14 @@ final class AppModel: ObservableObject {
     /// The plugin of the uninstall running now.
     private var uninstalling: String?
     private let refreshes = Debouncer(delay: 0.3)
+    /// When the window was last told a library changed, and whether a later telling is waiting.
+    private var lastForward = Date.distantPast
+    private var forwardWaiting = false
+    /// `shotTargets` and `wavesShots`, kept until the plugins or their pictures change: the gear menu asks on every redraw.
+    private var cachedShotTargets: [ManagedPlugin]?
+    private var cachedWavesShots: [FLPlugin]?
+    /// How many times `shotTargets` was built.
+    private(set) var shotTargetBuilds = 0
     var dialogs = Dialogs()
     /// `allRows`, kept until a library it's made from changes.
     private var cachedRows: [CatalogRow]?
@@ -169,11 +177,21 @@ final class AppModel: ObservableObject {
         self.favorites = favorites
         self.pictures = pictures
 
-        // Any change in a library redraws the window
+        // Any change in a library redraws the window, at most every `forwardInterval`: a background check or scan
+        // changes something for every plugin, and the window would be drawn again for each
         for publisher in [sorter.objectWillChange, manager.objectWillChange,
                           favorites.objectWillChange, pictures.objectWillChange, labels.objectWillChange] {
-            publisher.receive(on: RunLoop.main).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+            publisher.sink { [weak self] _ in self?.forwardChange() }.store(in: &bag)
         }
+        let forgetTargets: (Any) -> Void = { [weak self] _ in
+            self?.cachedShotTargets = nil
+            self?.cachedWavesShots = nil
+        }
+        manager.$plugins.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$entries.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$favorites.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$availability.sink(receiveValue: forgetTargets).store(in: &bag)
+        pictures.objectWillChange.sink(receiveValue: forgetTargets).store(in: &bag)
         // Right away, not on the next run loop pass: a redraw must never see rows older than the data
         let forget: (Any) -> Void = { [weak self] _ in
             self?.cachedRows = nil
@@ -210,6 +228,32 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.scheduleRefresh() }
             .store(in: &bag)
+    }
+
+    /// How often at most a burst of library changes redraws the window.
+    static let forwardInterval: TimeInterval = 0.05
+
+    /// Tells the window a library changed: at once after a quiet spell, otherwise once more when the
+    /// interval is up, so the last change of a burst is never lost.
+    private func forwardChange() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.forwardChange() }
+            return
+        }
+        guard !forwardWaiting else { return }
+        let wait = Self.forwardInterval - Date().timeIntervalSince(lastForward)
+        if wait <= 0 {
+            lastForward = Date()
+            objectWillChange.send()
+            return
+        }
+        forwardWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self = self else { return }
+            self.forwardWaiting = false
+            self.lastForward = Date()
+            self.objectWillChange.send()
+        }
     }
 
     // MARK: - Rows
@@ -514,15 +558,24 @@ final class AppModel: ObservableObject {
 
     /// Plugins still without a real picture, which a capture of everything would open.
     var shotTargets: [ManagedPlugin] {
+        if let targets = cachedShotTargets { return targets }
+        shotTargetBuilds += 1
         let pictured = allRows.filter { row in
             picture(of: row).map { $0.hasPicture && $0.source != .card } ?? false
         }.compactMap { $0.plugin?.key }
         let failed = pictures.failedKeys(among: manager.plugins)
-        return LocalPictures.targets(manager.plugins, skipping: pictures.localKeys.union(pictured).union(failed))
+        let targets = LocalPictures.targets(manager.plugins, skipping: pictures.localKeys.union(pictured).union(failed))
+        cachedShotTargets = targets
+        return targets
     }
 
     /// Waves favourites a capture of everything photographs straight into FL, each through its own Audio Unit.
-    var wavesShots: [FLPlugin] { pictures.plugins.filter(\.needsWavesShot) }
+    var wavesShots: [FLPlugin] {
+        if let shots = cachedWavesShots { return shots }
+        let shots = pictures.plugins.filter(\.needsWavesShot)
+        cachedWavesShots = shots
+        return shots
+    }
 
     /// Plugins that wouldn't open last time and are left out of a capture until asked for.
     var failedShots: Int { pictures.failedKeys(among: manager.plugins).count }
