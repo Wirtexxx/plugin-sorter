@@ -711,7 +711,7 @@ struct PictureWell: View {
 
     private func loadImage() {
         guard plugin.hasPicture else { return }
-        _ = PictureLoader.shared.load(plugin.picture) { image = $0 }
+        _ = PictureLoader.shared.load(plugin.picture, maxPixels: PictureSize.pixels(points: 160)) { image = $0 }
     }
 
     private var well: some View {

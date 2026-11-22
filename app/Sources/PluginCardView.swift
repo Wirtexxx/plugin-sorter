@@ -13,6 +13,8 @@ struct CardArtwork: View {
     let hasHeader: Bool
     /// False to true means the picture may have been rewritten in place.
     let busy: Bool
+    /// The longest side the picture is shown at, in points: it is read at that size, not the file's.
+    let points: CGFloat
 
     @State private var image: NSImage?
     @State private var loaded = false
@@ -49,7 +51,7 @@ struct CardArtwork: View {
             .clipped()
             .onAppear {
                 // A card scrolled back into view shows its picture at once, then checks the file
-                if let url = url, let cached = CardPictures.shared.cached(at: url) {
+                if let url = url, let cached = CardPictures.shared.cached(at: url, maxPixels: maxPixels) {
                     image = cached
                     loaded = true
                 }
@@ -61,9 +63,11 @@ struct CardArtwork: View {
             .onChange(of: busy) { if !$0 { load() } }
     }
 
+    private var maxPixels: Int { PictureSize.pixels(points: points) }
+
     private func load() {
         guard let url = url else { loaded = true; return }
-        request = PictureLoader.shared.load(url) { image in
+        request = PictureLoader.shared.load(url, maxPixels: maxPixels) { image in
             self.image = image
             self.loaded = true
         }
@@ -90,7 +94,7 @@ struct PluginCardView: View, Equatable {
         let art = model.artwork(of: row)
         return VStack(alignment: .leading, spacing: 0) {
             CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy)
+                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: 320)
                 .id(art?.url)
                 .overlay(LED(level: model.level(of: row), running: isRunning, label: t.level(model.level(of: row)))
                     .frame(width: 18, height: 18)
@@ -221,7 +225,7 @@ struct PluginDetailPanel: View {
         let picture = model.picture(of: row)
         let art = model.artwork(of: row)
         return CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy)
+                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: 640)
             .id(art?.url)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)

@@ -172,17 +172,17 @@ struct PictureLoaderTests {
         let urls = (0..<4).map { dir.path("\($0).png") }
         let order = Recorder()
         let gate = DispatchSemaphore(value: 0)
-        let loader = PictureLoader { url in
+        let loader = PictureLoader { url, _ in
             if url == urls[0] { gate.wait() }
             order.add(url)
             return nil
         }
         var finished = 0
-        _ = loader.load(urls[0]) { _ in finished += 1 }      // busy with this one
+        _ = loader.load(urls[0], maxPixels: 64) { _ in finished += 1 }      // busy with this one
         try await Task.sleep(nanoseconds: 20_000_000)
-        _ = loader.load(urls[1]) { _ in finished += 1 }
-        let gone = loader.load(urls[2]) { _ in finished += 1 }
-        _ = loader.load(urls[3]) { _ in finished += 1 }
+        _ = loader.load(urls[1], maxPixels: 64) { _ in finished += 1 }
+        let gone = loader.load(urls[2], maxPixels: 64) { _ in finished += 1 }
+        _ = loader.load(urls[3], maxPixels: 64) { _ in finished += 1 }
         loader.cancel(gone)
         gate.signal()
         await wait { finished == 3 }
