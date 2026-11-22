@@ -146,6 +146,9 @@ final class AppModel: ObservableObject {
     /// The plugin of the uninstall running now.
     private var uninstalling: String?
     private let refreshes = Debouncer(delay: 0.3)
+    /// Whether the window coming back needs a rescan, from the plugin and FL folders' dates.
+    private var gate = RefreshGate()
+    private let stamps = DispatchQueue(label: "plugin-sorter.stamps", qos: .utility)
     /// When the window was last told a library changed, and whether a later telling is waiting.
     private var lastForward = Date.distantPast
     private var forwardWaiting = false
@@ -380,15 +383,32 @@ final class AppModel: ObservableObject {
 
     /// A refresh when things have calmed down. The window coming to the front is often a side effect of
     /// our own work: the password dialog closing, a helper that took the focus for a screenshot going away.
-    /// What runs then reports back with a scan of its own.
-    func scheduleRefresh() {
+    /// What runs then reports back with a scan of its own. Coming back with nothing changed on disk
+    /// scans nothing; `force` scans anyway, for work of ours that wrote where the stamp doesn't look.
+    func scheduleRefresh(force: Bool = false) {
         guard !sorter.running, !manager.busy, !pictures.capturingAll else { return }
-        refreshes.schedule { [weak self] in self?.refresh() }
+        refreshes.schedule { [weak self] in
+            if force { self?.refresh() } else { self?.refreshIfChanged() }
+        }
+    }
+
+    private func refreshIfChanged() {
+        stamps.async {
+            let stamp = FolderStamp.take(FolderStamp.appPlaces)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.gate.needsScan(stamp, now: Date()) else { return }
+                self.refresh()
+            }
+        }
     }
 
     /// Rescans everything.
     func refresh() {
         guard !Helper.isHelper() else { return }
+        stamps.async {
+            let stamp = FolderStamp.take(FolderStamp.appPlaces)
+            DispatchQueue.main.async { [weak self] in self?.gate.scanned(stamp, at: Date()) }
+        }
         findFL()
         manager.scan()
         favorites.scan()
@@ -742,7 +762,7 @@ final class AppModel: ObservableObject {
             if status == .databaseUnreachable { isError = true }
             if case .captured(_, let failed) = status {
                 isError = !failed.isEmpty   // stays up: it names the plugins
-                self.scheduleRefresh()
+                self.scheduleRefresh(force: true)
             }
             self.show(Banner(source: .pictures(status), isError: isError, undo: nil))
         }.store(in: &bag)
