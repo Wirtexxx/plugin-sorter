@@ -385,14 +385,16 @@ struct MainView: View {
             let count = Masonry.columnCount(width: gridWidth)
             let columnWidth = (gridWidth - 8 * CGFloat(count - 1)) / CGFloat(count)
             let ratios = rows.map { model.cardRatio(of: $0) }
+            let ratioByID = Dictionary(zip(rows.map(\.id), ratios), uniquingKeysWith: { first, _ in first })
             let heights = rows.indices.map { columnWidth / ratios[$0] + (rows[$0].variants.isEmpty ? 30 : 44) }
             let columns = Masonry.columns(heights: heights, count: count)
+            // Cards go by their row, so a filter moves them instead of handing each slot another plugin
             HStack(alignment: .top, spacing: 8) {
                 ForEach(0..<count, id: \.self) { c in
                     LazyVStack(spacing: 8) {
-                        ForEach(columns[c], id: \.self) { i in
-                            PluginCardView(row: rows[i], model: model, state: model.state(of: rows[i]), t: t,
-                                           ratio: ratios[i]).equatable()
+                        ForEach(columns[c].map { rows[$0] }) { row in
+                            PluginCardView(row: row, model: model, state: model.state(of: row), t: t,
+                                           ratio: ratioByID[row.id] ?? 1).equatable()
                         }
                     }
                     .frame(width: columnWidth)
