@@ -217,7 +217,7 @@ struct PictureLoaderTests {
             order.add(url)
             return nil
         }
-        loader.warm(warm, maxPixels: 64)                       // busy with the first one
+        loader.warm(warm.map { ($0, 64) })                      // busy with the first one
         try await Task.sleep(nanoseconds: 20_000_000)
         var shownDone = false
         _ = loader.load(shown, maxPixels: 64) { _ in shownDone = true }

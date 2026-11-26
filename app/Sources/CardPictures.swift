@@ -75,23 +75,10 @@ final class CardPictures {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: Self.longestSide(source, areaWidth: maxPixels),
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
-    }
-
-    /// A picture that fills the card (`CardLayout.fill`) is cropped at the sides, so its height has to cover
-    /// the area's as well: by the longest side alone a 2.6:1 shot came out too low and was blown up.
-    /// Anything else sits whole inside the area, and `areaWidth` as its longest side is enough.
-    private static func longestSide(_ source: CGImageSource, areaWidth: Int) -> Int {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let w = (properties[kCGImagePropertyPixelWidth] as? NSNumber).map({ CGFloat($0.doubleValue) }),
-              let h = (properties[kCGImagePropertyPixelHeight] as? NSNumber).map({ CGFloat($0.doubleValue) }),
-              CardLayout.mode(for: CGSize(width: w, height: h)) == .fill else { return areaWidth }
-        let area = CardLayout.pictureArea
-        let coverHeight = CGFloat(areaWidth) * area.height / area.width
-        return max(areaWidth, Int((coverHeight * w / h).rounded(.up)))
     }
 
     /// The small copy's file: named after the picture's path, the size and the picture's date, so a retaken
@@ -163,8 +150,8 @@ final class PictureLoader {
     }
 
     /// Reads these ahead, behind anything asked for by a card. Replaces the list of an earlier call.
-    func warm(_ urls: [URL], maxPixels: Int) {
-        warming = urls.map { ($0, maxPixels) }
+    func warm(_ items: [(url: URL, maxPixels: Int)]) {
+        warming = items
         next()
     }
 

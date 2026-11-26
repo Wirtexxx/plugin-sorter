@@ -411,8 +411,9 @@ final class AppModel: ObservableObject {
 
     /// Every card's picture at the grid's size, read in the background behind what's on screen.
     private func warmPictures() {
-        PictureLoader.shared.warm(allRows.compactMap { artwork(of: $0)?.url },
-                                  maxPixels: PictureSize.pixels(points: PictureSize.card))
+        PictureLoader.shared.warm(allRows.compactMap { row in
+            artwork(of: row).map { ($0.url, CardShape.maxPixels(ratio: cardRatio(of: row))) }
+        })
     }
 
     /// Rescans everything.
@@ -582,6 +583,13 @@ final class AppModel: ObservableObject {
     /// What the card shows: FL's picture, or our screenshot, which beats a generated card in FL.
     func artwork(of row: CatalogRow) -> (url: URL, hasHeader: Bool)? {
         PictureChoice.artwork(fl: picture(of: row), shot: localShot(of: row))
+    }
+
+    /// The shape of the row's card: its picture's own, read from the file's header.
+    func cardRatio(of row: CatalogRow) -> CGFloat {
+        let art = artwork(of: row)
+        return CardShape.ratio(pixelSize: art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) },
+                               hasHeader: art?.hasHeader ?? false)
     }
 
     /// The app's own picture of the row: a screenshot, or one from the database (Waves ones too, by FL's name).
