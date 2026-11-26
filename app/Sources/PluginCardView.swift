@@ -13,7 +13,9 @@ struct CardArtwork: View {
     let hasHeader: Bool
     /// False to true means the picture may have been rewritten in place.
     let busy: Bool
-    /// The longest side the picture is shown at, in points: it is read at that size, not the file's.
+    /// Width over height of the card: the picture's own, within the clamp.
+    let ratio: CGFloat
+    /// The width the picture is shown at, in points: it is read at that size, not the file's.
     let points: CGFloat
 
     @State private var image: NSImage?
@@ -24,7 +26,7 @@ struct CardArtwork: View {
 
     var body: some View {
         Color.chassis
-            .aspectRatio(FLCard.size.width / (FLCard.size.height - FLCard.header), contentMode: .fit)
+            .aspectRatio(ratio, contentMode: .fit)
             .overlay(GeometryReader { geo in
                 let scale = geo.size.width / FLCard.size.width
                 if let image = image {
@@ -34,16 +36,14 @@ struct CardArtwork: View {
                             .interpolation(.high)
                             .frame(width: geo.size.width, height: FLCard.size.height * scale)
                             .offset(y: -FLCard.header * scale)
-                    } else if CardLayout.mode(for: image.size) == .fill {
-                        // Laid out as FL's card lays it out: anchored to the top, where plugins keep their logo
+                    } else if !CardShape.isClamped(image.size) {
+                        // The card has the picture's shape, so nothing is cropped
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                            .clipped()
+                            .frame(width: geo.size.width, height: geo.size.height)
                     } else {
-                        // Tall or very wide: whole, on the halftone, instead of a slice from its middle
+                        // Clamped (very tall or wide): whole, on the halftone, instead of a cropped slice
                         ZStack {
                             if let background = FLCard.background {
                                 Image(nsImage: background)
@@ -82,7 +82,7 @@ struct CardArtwork: View {
             .onChange(of: busy) { if !$0 { load() } }
     }
 
-    private var maxPixels: Int { PictureSize.pixels(points: points) }
+    private var maxPixels: Int { PictureSize.pixels(points: points * max(1, 1 / ratio)) }
 
     private func load() {
         guard let url = url else { loaded = true; return }
@@ -100,8 +100,10 @@ struct PluginCardView: View, Equatable {
     let model: AppModel
     let state: RowState
     let t: L10n
+    /// A retaken picture keeps its URL, so the state alone would not redraw the new shape.
+    let ratio: CGFloat
 
-    static func == (a: PluginCardView, b: PluginCardView) -> Bool { a.state == b.state }
+    static func == (a: PluginCardView, b: PluginCardView) -> Bool { a.state == b.state && a.ratio == b.ratio }
 
     @State private var hovered = false
     private var isSelected: Bool { model.expanded == row.id }
@@ -113,7 +115,7 @@ struct PluginCardView: View, Equatable {
         let art = model.artwork(of: row)
         return VStack(alignment: .leading, spacing: 0) {
             CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: PictureSize.card)
+                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, ratio: ratio, points: PictureSize.card)
                 .id(art?.url)
                 .overlay(LED(level: model.level(of: row), running: isRunning, label: t.level(model.level(of: row)))
                     .frame(width: 18, height: 18)
@@ -136,8 +138,6 @@ struct PluginCardView: View, Equatable {
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // A card with its channel versions under the name is taller: the others in its row grow to match
-        .frame(maxHeight: .infinity, alignment: .top)
         .opacity(row.plugin?.isDisabled == true ? 0.45 : 1)
         .background(hovered || isSelected ? Color.raised : Color.inset)
         .overlay(LabelStripe(color: model.labelColor(of: row)), alignment: .leading)
@@ -244,7 +244,7 @@ struct PluginDetailPanel: View {
         let picture = model.picture(of: row)
         let art = model.artwork(of: row)
         return CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, points: 640)
+                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, ratio: model.cardRatio(of: row), points: 640)
             .id(art?.url)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)

@@ -14,6 +14,8 @@ struct MainView: View {
     @State private var gearHovered = false
     /// The banner on screen is shown in full.
     @State private var bannerOpen = false
+    /// Width of the card grid, measured: the columns are laid out from it.
+    @State private var gridWidth: CGFloat = 0
     @AppStorage("viewMode") private var viewMode: PluginViewMode = .list
 
     var body: some View {
@@ -345,14 +347,16 @@ struct MainView: View {
                                 }
                             }
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
-                                ForEach(rows) { row in
-                                    PluginCardView(row: row, model: model, state: model.state(of: row), t: t).equatable()
-                                }
-                            }
-                            .padding(.top, 2)
+                            cardColumns(rows)
+                                .padding(.top, 2)
                         }
                     }
+                    // Measured inside the side padding: that is the width the columns share
+                    .background(GeometryReader { geo in
+                        Color.clear
+                            .onAppear { gridWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { gridWidth = $0 }
+                    })
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
                     .background(SmoothScroll())
@@ -370,6 +374,29 @@ struct MainView: View {
         }
         .frame(maxHeight: .infinity)
         .card()
+    }
+
+    /// Cards in equal-width columns, each the shape of its picture; the next card goes to the shortest column.
+    @ViewBuilder
+    private func cardColumns(_ rows: [CatalogRow]) -> some View {
+        if gridWidth > 0 {
+            let count = Masonry.columnCount(width: gridWidth)
+            let columnWidth = (gridWidth - 8 * CGFloat(count - 1)) / CGFloat(count)
+            let ratios = rows.map { model.cardRatio(of: $0) }
+            let heights = rows.indices.map { columnWidth / ratios[$0] + (rows[$0].variants.isEmpty ? 30 : 44) }
+            let columns = Masonry.columns(heights: heights, count: count)
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(0..<count, id: \.self) { c in
+                    LazyVStack(spacing: 8) {
+                        ForEach(columns[c], id: \.self) { i in
+                            PluginCardView(row: rows[i], model: model, state: model.state(of: rows[i]), t: t,
+                                           ratio: ratios[i]).equatable()
+                        }
+                    }
+                    .frame(width: columnWidth)
+                }
+            }
+        }
     }
 
     /// Says why there's nothing, and offers the way back when a search or filter is the reason.
