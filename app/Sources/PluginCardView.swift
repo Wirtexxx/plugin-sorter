@@ -34,13 +34,32 @@ struct CardArtwork: View {
                             .interpolation(.high)
                             .frame(width: geo.size.width, height: FLCard.size.height * scale)
                             .offset(y: -FLCard.header * scale)
-                    } else {
+                    } else if CardLayout.mode(for: image.size) == .fill {
+                        // Laid out as FL's card lays it out: anchored to the top, where plugins keep their logo
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height)
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                             .clipped()
+                    } else {
+                        // Tall or very wide: whole, on the halftone, instead of a slice from its middle
+                        ZStack {
+                            if let background = FLCard.background {
+                                Image(nsImage: background)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .aspectRatio(contentMode: .fill)
+                            }
+                            Image(nsImage: image)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .shadow(color: Color.black.opacity(0.7), radius: 1.5 * scale, y: scale)
+                                .padding(2 * scale)
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                     }
                 } else if loaded {
                     FLCard(title: title, vendor: vendor)

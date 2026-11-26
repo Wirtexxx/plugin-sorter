@@ -120,3 +120,14 @@ extension CardPicturesTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
     }
 }
+
+extension CardPicturesTests {
+    /// A wide shot fills the card, so its height must cover the area's: read by its longest side alone,
+    /// a 2.6:1 shot came out too low and was blown up.
+    @Test func aPictureThatFillsTheCardIsReadTallEnoughToCoverIt() throws {
+        let url = try writePicture("wide.png", width: 2600, height: 1000, modified: Date())
+        let rep = try #require(CardPictures().image(at: url, maxPixels: 400)?.representations.first)
+        let areaHeight = 400 * CardLayout.pictureArea.height / CardLayout.pictureArea.width
+        #expect(CGFloat(rep.pixelsHigh) >= areaHeight.rounded(.down))
+    }
+}

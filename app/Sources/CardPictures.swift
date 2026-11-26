@@ -17,8 +17,13 @@ enum PictureSize {
 /// Pictures for the card view, read once at the size they're shown and kept until the file changes.
 /// Reads the disk and decodes there and then, so not for the main thread: drawing them later costs nothing.
 final class CardPictures {
-    static let shared = CardPictures(diskCache: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Plugin Sorter/Thumbnails", isDirectory: true))
+    static let shared: CardPictures = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Plugin Sorter", isDirectory: true)
+        // Copies cut by the longest side alone, too low for wide shots: their names can't tell them apart
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("Thumbnails", isDirectory: true))
+        return CardPictures(diskCache: caches.appendingPathComponent("Thumbnails 2", isDirectory: true))
+    }()
 
     /// Where pictures read once are kept at the size they were asked for: decoding a big PNG takes tens of
     /// milliseconds, reading the small copy a few. Nil keeps them in memory only.
@@ -70,10 +75,23 @@ final class CardPictures {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            kCGImageSourceThumbnailMaxPixelSize: Self.longestSide(source, areaWidth: maxPixels),
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
+    }
+
+    /// A picture that fills the card (`CardLayout.fill`) is cropped at the sides, so its height has to cover
+    /// the area's as well: by the longest side alone a 2.6:1 shot came out too low and was blown up.
+    /// Anything else sits whole inside the area, and `areaWidth` as its longest side is enough.
+    private static func longestSide(_ source: CGImageSource, areaWidth: Int) -> Int {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (properties[kCGImagePropertyPixelWidth] as? NSNumber).map({ CGFloat($0.doubleValue) }),
+              let h = (properties[kCGImagePropertyPixelHeight] as? NSNumber).map({ CGFloat($0.doubleValue) }),
+              CardLayout.mode(for: CGSize(width: w, height: h)) == .fill else { return areaWidth }
+        let area = CardLayout.pictureArea
+        let coverHeight = CGFloat(areaWidth) * area.height / area.width
+        return max(areaWidth, Int((coverHeight * w / h).rounded(.up)))
     }
 
     /// The small copy's file: named after the picture's path, the size and the picture's date, so a retaken
