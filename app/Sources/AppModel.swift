@@ -169,6 +169,8 @@ final class AppModel: ObservableObject {
     private var cachedFindings: [CleanupFinding]?
     /// FL's pictures by favourite file, kept until they change: every card asks on every redraw.
     private var cachedPictures: [String: FLPlugin]?
+    /// Each card's shape by row, kept until the pictures change: reading a file's header on every redraw is slow.
+    private var cachedRatios: [String: CGFloat] = [:]
 
     init(sorter: Sorter = Sorter(), manager: ManagerLibrary = ManagerLibrary(),
          favorites: FavoritesLibrary = FavoritesLibrary(), pictures: FLLibrary = FLLibrary(),
@@ -191,6 +193,8 @@ final class AppModel: ObservableObject {
         let forgetTargets: (Any) -> Void = { [weak self] _ in
             self?.cachedShotTargets = nil
             self?.cachedWavesShots = nil
+            // A retake rewrites the file, so a new picture gets its new shape
+            self?.cachedRatios = [:]
         }
         manager.$plugins.sink(receiveValue: forgetTargets).store(in: &bag)
         favorites.$entries.sink(receiveValue: forgetTargets).store(in: &bag)
@@ -587,9 +591,12 @@ final class AppModel: ObservableObject {
 
     /// The shape of the row's card: its picture's own, read from the file's header.
     func cardRatio(of row: CatalogRow) -> CGFloat {
+        if let ratio = cachedRatios[row.id] { return ratio }
         let art = artwork(of: row)
-        return CardShape.ratio(pixelSize: art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) },
-                               hasHeader: art?.hasHeader ?? false)
+        let ratio = CardShape.ratio(pixelSize: art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) },
+                                    hasHeader: art?.hasHeader ?? false)
+        cachedRatios[row.id] = ratio
+        return ratio
     }
 
     /// The app's own picture of the row: a screenshot, or one from the database (Waves ones too, by FL's name).
