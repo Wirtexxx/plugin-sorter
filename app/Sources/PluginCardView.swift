@@ -41,7 +41,10 @@ struct CardArtwork: View {
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
+                            // Fill and clip, so a picture whose shape differs (just retaken, EXIF-rotated) isn't stretched
+                            .aspectRatio(contentMode: .fill)
                             .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
                     } else {
                         // Clamped (very tall or wide): whole, on the halftone, instead of a cropped slice
                         ZStack {
