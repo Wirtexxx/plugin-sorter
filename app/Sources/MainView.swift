@@ -351,6 +351,8 @@ struct MainView: View {
                                 .padding(.top, 2)
                         }
                     }
+                    // Takes the width the scroll view offers, so it doesn't depend on the columns it holds
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     // Measured inside the side padding: that is the width the columns share
                     .background(GeometryReader { geo in
                         Color.clear
