@@ -33,4 +33,14 @@ struct LayoutTests {
             #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent(path).path), "\(path) is listed but missing")
         }
     }
+
+    @Test func noFileIsOverFourHundredLines() throws {
+        // L10n is a table of translations: long by nature, and easy to read at any length
+        var long: [String] = []
+        for file in try swiftSources() where file.lastPathComponent != "L10n.swift" {
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).count
+            if lines > 400 { long.append("\(file.lastPathComponent): \(lines)") }
+        }
+        #expect(long.isEmpty, "\(long)")
+    }
 }
