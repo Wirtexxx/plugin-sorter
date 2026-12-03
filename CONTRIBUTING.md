@@ -8,6 +8,12 @@ Thanks for helping. Bug reports from musicians are as useful as code.
 - `web/`: the landing page
 - `docs/`: screenshots and the icon
 
+The layers inside `app/Sources`, and which files belong to which part of the product, are described in
+[ARCHITECTURE.md](ARCHITECTURE.md). A new Swift file goes to the layer that fits it (a view to
+`Views/<area>/`, an observed `ObservableObject` to `ViewModels/`, plain data to `Models/`, code that touches
+the disk, another process or FL Studio to `Services/<area>/`). File names must be unique across folders, and
+a file the helper needs also goes into `HELPER_SOURCES` in `app/build.sh`.
+
 ## Branches
 
 Open pull requests against `develop`. A release is a pull request from `develop` to `main`, plus a tag.

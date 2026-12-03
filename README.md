@@ -222,7 +222,7 @@ identifier. Missing your favourite developer? Pull requests are welcome.
 
 ```
 app/                macOS app
-  Sources/          SwiftUI app: model, window, theme, translations
+  Sources/          SwiftUI app, grouped by layer: views, view models, models, services
   Helper/           entry point of the helper that loads plugins, apart from the app
   scripts/          sort-plugins.sh: the engine, usable on its own
   Tests/            Swift Testing suite for the parsers, checks and the script
@@ -232,6 +232,8 @@ app/                macOS app
 web/                landing page: static English and Russian pages
 docs/               screenshots and the icon, used by the README and the site
 ```
+
+How the app is put together, and where each part lives, is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Development
 
