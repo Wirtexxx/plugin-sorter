@@ -112,3 +112,13 @@ func makeBundle(_ url: URL, id: String? = nil, version: String = "1.0", binary: 
 @MainActor func wait(until condition: @escaping () -> Bool) async {
     for _ in 0..<1000 where !condition() { try? await Task.sleep(nanoseconds: 2_000_000) }
 }
+
+/// Every Swift file under app/Sources, in any subfolder, in path order.
+func swiftSources(from file: String = #filePath) throws -> [URL] {
+    let sources = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources")
+    guard let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil) else {
+        throw CocoaError(.fileReadNoSuchFile)
+    }
+    return walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
+}

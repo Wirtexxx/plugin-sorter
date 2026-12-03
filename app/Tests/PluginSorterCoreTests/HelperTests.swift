@@ -30,21 +30,19 @@ struct HelperTests {
     }
 
     @Test func everyHelperGoesThroughOnePlace() throws {
-        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources")
-        for file in try FileManager.default.contentsOfDirectory(at: app, includingPropertiesForKeys: nil)
-        where file.pathExtension == "swift" && file.lastPathComponent != "Helper.swift" {
+        let files = try swiftSources()
+        #expect(files.count > 40)   // the scan must see the sources, not an empty folder
+        for file in files where file.lastPathComponent != "Helper.swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
             #expect(!text.contains("Bundle.main.executableURL"), "\(file.lastPathComponent) starts a helper on its own")
         }
     }
 
     @Test func aHelperOutlivesNobody() throws {
-        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources")
+        let files = try swiftSources()
+        #expect(files.count > 40)
         var limits = 0
-        for file in try FileManager.default.contentsOfDirectory(at: app, includingPropertiesForKeys: nil)
-        where file.pathExtension == "swift" {
+        for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             limits += text.components(separatedBy: "alarm(Helper.timeLimit)").count - 1
         }
