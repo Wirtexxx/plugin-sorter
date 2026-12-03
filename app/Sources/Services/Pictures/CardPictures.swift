@@ -62,7 +62,7 @@ final class CardPictures {
             cgImage = decode(url, maxPixels: maxPixels)
             if let copy = copy, let decoded = cgImage { save(decoded, to: copy) }
         }
-        guard let cgImage = cgImage else { return nil }
+        guard let cgImage = cgImage.map(Self.asPixels) else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: CGFloat(cgImage.width) / 2, height: CGFloat(cgImage.height) / 2))
         cache.setObject(Entry(modified: modified, image: image), forKey: key, cost: cgImage.bytesPerRow * cgImage.height)
         return image
@@ -88,6 +88,17 @@ final class CardPictures {
     private func copyPrefix(_ url: URL, _ maxPixels: Int) -> String {
         let hash = SHA256.hash(data: Data(url.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\(hash)-\(maxPixels)-"
+    }
+
+    /// The same picture as plain pixels. One read from a file stays tied to it, and drawing it decodes the file
+    /// again, on the main thread, in the middle of a scroll.
+    private static func asPixels(_ image: CGImage) -> CGImage {
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return image }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage() ?? image
     }
 
     private func readCopy(_ copy: URL) -> CGImage? {

@@ -114,6 +114,17 @@ extension CardPicturesTests {
         // The old copy goes: the folder doesn't grow with every retake
         #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
     }
+    /// A picture still tied to its PNG is decoded again each time it is drawn, on the main thread, mid-scroll.
+    @Test func aPictureIsHeldAsPixelsNotAsItsFile() throws {
+        let url = try writePicture("big.png", width: 2000, height: 1000, modified: Date(timeIntervalSince1970: 1_000_000))
+        let cache = dir.path("thumbs")
+        let fresh = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400))
+        let fromDisk = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400))
+        for image in [fresh, fromDisk] {
+            let cg = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            #expect(cg.utType == nil)
+        }
+    }
 }
 
 /// The picture's real pixels, from its CGImage: `NSImage.representations` reports points on newer macOS.
