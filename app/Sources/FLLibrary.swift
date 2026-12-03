@@ -84,6 +84,9 @@ final class FLLibrary: ObservableObject {
 
     func localPicture(of key: String) -> URL? { localKeys.contains(key) ? local.url(for: key) : nil }
 
+    /// Set for a picture that came from the shared database rather than a capture.
+    func downloadedSHA(of key: String) -> String? { local.downloadedSHA(of: key) }
+
     var missing: [FLPlugin] { plugins.filter { !$0.hasPicture } }
     var mine: [FLPlugin] { plugins.filter { $0.source != nil } }
 

@@ -7,9 +7,6 @@ import UniformTypeIdentifiers
 enum PictureSize {
     static func pixels(points: CGFloat, scale: CGFloat) -> Int { Int((points * scale).rounded(.up)) }
 
-    /// The widest a card in the grid gets: its column is at least 120 points, so never twice that.
-    static let card: CGFloat = 240
-
     /// For a picture whose longest side is shown at `points` on the main screen.
     static func pixels(points: CGFloat) -> Int { pixels(points: points, scale: NSScreen.main?.backingScaleFactor ?? 2) }
 }

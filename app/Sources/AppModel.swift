@@ -170,7 +170,7 @@ final class AppModel: ObservableObject {
     /// FL's pictures by favourite file, kept until they change: every card asks on every redraw.
     private var cachedPictures: [String: FLPlugin]?
     /// Each card's shape by row, kept until the pictures change: reading a file's header on every redraw is slow.
-    private var cachedRatios: [String: CGFloat] = [:]
+    private var cachedRatios: [String: (card: CGFloat, picture: CGFloat)] = [:]
 
     init(sorter: Sorter = Sorter(), manager: ManagerLibrary = ManagerLibrary(),
          favorites: FavoritesLibrary = FavoritesLibrary(), pictures: FLLibrary = FLLibrary(),
@@ -416,7 +416,10 @@ final class AppModel: ObservableObject {
     /// Every card's picture at the grid's size, read in the background behind what's on screen.
     private func warmPictures() {
         PictureLoader.shared.warm(allRows.compactMap { row in
-            artwork(of: row).map { ($0.url, CardShape.maxPixels(ratio: cardRatio(of: row))) }
+            artwork(of: row).map { art in
+                let shape = cardShape(of: row)
+                return (art.url, CardShape.gridPixels(card: shape.card, picture: shape.picture))
+            }
         })
     }
 
@@ -590,13 +593,18 @@ final class AppModel: ObservableObject {
     }
 
     /// The shape of the row's card: its picture's own, read from the file's header.
-    func cardRatio(of row: CatalogRow) -> CGFloat {
-        if let ratio = cachedRatios[row.id] { return ratio }
+    func cardRatio(of row: CatalogRow) -> CGFloat { cardShape(of: row).card }
+
+    /// The card's shape and its picture's own, which is cropped to the card when they differ.
+    func cardShape(of row: CatalogRow) -> (card: CGFloat, picture: CGFloat) {
+        if let shape = cachedRatios[row.id] { return shape }
         let art = artwork(of: row)
-        let ratio = CardShape.ratio(pixelSize: art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) },
-                                    hasHeader: art?.hasHeader ?? false)
-        cachedRatios[row.id] = ratio
-        return ratio
+        let hasHeader = art?.hasHeader ?? false
+        let size = art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) }
+        let shape = (card: CardShape.ratio(pixelSize: size, hasHeader: hasHeader),
+                     picture: CardShape.pictureRatio(pixelSize: size, hasHeader: hasHeader))
+        cachedRatios[row.id] = shape
+        return shape
     }
 
     /// The app's own picture of the row: a screenshot, or one from the database (Waves ones too, by FL's name).
@@ -609,15 +617,21 @@ final class AppModel: ObservableObject {
         PictureTargets.database(allRows) { artwork(of: $0) != nil }
     }
 
-    /// Plugins still without a real picture, which a capture of everything would open.
+    /// Plugins still without a full-size picture of the app's own, which a capture of everything would open.
     var shotTargets: [ManagedPlugin] {
         if let targets = cachedShotTargets { return targets }
         shotTargetBuilds += 1
-        let pictured = allRows.filter { row in
-            picture(of: row).map { $0.hasPicture && $0.source != .card } ?? false
-        }.compactMap { $0.plugin?.key }
+        // A picture in FL is no reason to skip one: it's 208×128, too small for a card, unless the user chose it
+        let pictured = allRows.filter { PictureChoice.flPictureIsFinal(picture(of: $0)) }.compactMap { $0.plugin?.key }
         let failed = pictures.failedKeys(among: manager.plugins)
-        let targets = LocalPictures.targets(manager.plugins, skipping: pictures.localKeys.union(pictured).union(failed))
+        // Our own shots taken at the old small size are taken again; pictures from the database never are
+        let blurry = Set(manager.plugins.filter { plugin in
+            guard let url = pictures.localPicture(of: plugin.key), pictures.downloadedSHA(of: plugin.key) == nil,
+                  let size = PictureShapes.shared.pixelSize(at: url) else { return false }
+            return LocalPictures.isLowResolution(size)
+        }.map(\.key))
+        let targets = LocalPictures.targets(manager.plugins,
+                                            skipping: pictures.localKeys.union(pictured).subtracting(blurry).union(failed))
         cachedShotTargets = targets
         return targets
     }

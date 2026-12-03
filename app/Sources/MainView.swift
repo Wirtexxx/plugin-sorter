@@ -23,7 +23,8 @@ struct MainView: View {
             header
             if let banner = model.banner { bannerView(banner) }
             HStack(spacing: 10) {
-                list
+                // Gives way to the panel instead of pushing it, and the rest of the window, off screen
+                list.frame(minWidth: 0, maxWidth: .infinity)
                 if let row = panelRow {
                     PluginDetailPanel(row: row, model: model, t: t)
                         .id(row.id)
@@ -348,21 +349,23 @@ struct MainView: View {
                             }
                         } else {
                             cardColumns(rows)
-                                .padding(.top, 2)
+                                .padding(.top, 6)
                         }
                     }
-                    // Takes the width the scroll view offers, so it doesn't depend on the columns it holds
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // Measured inside the side padding: that is the width the columns share
-                    .background(GeometryReader { geo in
-                        Color.clear
-                            .onAppear { gridWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { gridWidth = $0 }
-                    })
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, sideInset)
                     .padding(.bottom, 8)
                     .background(SmoothScroll())
                 }
+                // Exactly the width it's given, whatever the cards inside ask for: columns as wide as the last
+                // measure would keep the grid from shrinking, and opening the panel would push the window's
+                // content past its edges. Measured here, less the side padding: the width the columns share
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { gridWidth = max(0, geo.size.width - 2 * sideInset) }
+                        .onChange(of: geo.size.width) { gridWidth = max(0, $0 - 2 * sideInset) }
+                })
                 // Only the fades are clipped, or they'd paint over the card's rounded corners.
                 // A clip on the list itself would mask all of it in every frame of the scroll.
                 .overlay(VStack(spacing: 0) {
@@ -378,26 +381,38 @@ struct MainView: View {
         .card()
     }
 
+    /// Space at the list's sides: more around the cards, which have no boxes to set them apart.
+    private var sideInset: CGFloat { viewMode == .cards ? 14 : 8 }
+
     /// Cards in equal-width columns, each the shape of its picture; the next card goes to the shortest column.
     @ViewBuilder
     private func cardColumns(_ rows: [CatalogRow]) -> some View {
         if gridWidth > 0 {
-            let count = Masonry.columnCount(width: gridWidth)
-            let columnWidth = (gridWidth - 8 * CGFloat(count - 1)) / CGFloat(count)
-            let ratios = rows.map { model.cardRatio(of: $0) }
-            let ratioByID = Dictionary(zip(rows.map(\.id), ratios), uniquingKeysWith: { first, _ in first })
-            let heights = rows.indices.map { columnWidth / ratios[$0] + (rows[$0].variants.isEmpty ? 30 : 44) }
-            let columns = Masonry.columns(heights: heights, count: count)
+            // Wide gaps: the pictures stand on the page, not in a grid of boxes
+            let gap: CGFloat = 16, lineGap: CGFloat = 18
+            let count = Masonry.columnCount(width: gridWidth, spacing: gap)
+            let columnWidth = (gridWidth - gap * CGFloat(count - 1)) / CGFloat(count)
+            let shapes = rows.map { model.cardShape(of: $0) }
+            // The picture, then the name under it at a fixed height
+            let heights = rows.indices.map { columnWidth / shapes[$0].card + PluginCardView.captionHeight(rows[$0]) }
+            let columns = Masonry.columns(heights: heights, count: count, spacing: lineGap)
+            // Each column's last cards grow a little so the gallery ends on one line
+            let extra = Masonry.bottomFill(heights: heights, columns: columns, spacing: lineGap)
+            let ratios = Dictionary(rows.indices.map { index in
+                (rows[index].id, columnWidth / (columnWidth / shapes[index].card + extra[index]))
+            }, uniquingKeysWith: { first, _ in first })
             // Cards go by their row, so a filter moves them instead of handing each slot another plugin
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: gap) {
                 ForEach(0..<count, id: \.self) { c in
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: lineGap) {
                         ForEach(columns[c].map { rows[$0] }) { row in
+                            let shape = model.cardShape(of: row)
                             PluginCardView(row: row, model: model, state: model.state(of: row), t: t,
-                                           ratio: ratioByID[row.id] ?? 1).equatable()
+                                           ratio: ratios[row.id] ?? shape.card, pictureRatio: shape.picture).equatable()
                         }
                     }
-                    .frame(width: columnWidth)
+                    // Share the width rather than hold the measured one, so the grid can always shrink
+                    .frame(minWidth: 0, maxWidth: .infinity)
                 }
             }
         }

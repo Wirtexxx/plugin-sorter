@@ -104,6 +104,13 @@ enum PictureChoice {
         }
         return shot.map { ($0, false) }
     }
+
+    /// True when FL's picture is the one the card keeps, so the app needn't take its own: only one the user
+    /// chose. FL's own pictures and the copies we put there are a couple of hundred pixels wide.
+    static func flPictureIsFinal(_ fl: FLPlugin?) -> Bool {
+        guard let fl = fl else { return false }
+        return fl.hasPicture && fl.source == .custom
+    }
 }
 
 extension CatalogRow {

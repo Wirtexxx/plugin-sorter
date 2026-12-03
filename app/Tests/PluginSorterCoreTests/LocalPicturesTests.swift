@@ -298,4 +298,16 @@ struct DownloadedPicturesTests {
         pictures.remove("a|v")
         #expect(pictures.downloadedSHA(of: "a|v") == nil)
     }
+
+    @Test func shotsTakenAtTheOldSizeAreRetaken() {
+        #expect(LocalPictures.isLowResolution(CGSize(width: 294, height: 640)))
+        #expect(LocalPictures.isLowResolution(CGSize(width: 640, height: 266)))
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 1380, height: 1928)))
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 2000, height: 556)))
+    }
+
+    @Test func aSmallPluginWindowIsNotRetakenForever() {
+        // Captured whole, under the old limit: a new capture would come out the same size
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 548, height: 164)))
+    }
 }

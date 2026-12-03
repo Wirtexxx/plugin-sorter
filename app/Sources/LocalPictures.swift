@@ -116,6 +116,12 @@ final class LocalPictures {
 
     /// What a capture can take: only an Audio Unit that's turned on can be opened for a screenshot.
     /// A WaveShell isn't one: its plugins are photographed as favourites, each under its own name.
+    /// A shot scaled down to the old 640 limit: a new capture comes out sharper. A small window taken whole
+    /// under that limit is left alone, since taking it again would give the same picture.
+    static func isLowResolution(_ size: CGSize) -> Bool {
+        max(size.width, size.height) == Thumbnail.oldCaptureSide
+    }
+
     static func targets(_ plugins: [ManagedPlugin], skipping keys: Set<String>) -> [ManagedPlugin] {
         plugins.filter { plugin in
             !keys.contains(plugin.key) && !plugin.isWaveShell && plugin.activeBundles.contains { $0.format == .au }

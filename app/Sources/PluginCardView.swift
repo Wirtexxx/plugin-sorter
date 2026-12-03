@@ -15,6 +15,8 @@ struct CardArtwork: View {
     let busy: Bool
     /// Width over height of the card: the picture's own, within the clamp.
     let ratio: CGFloat
+    /// Width over height of the picture itself, so it's read big enough to cover a card it's cropped to.
+    let pictureRatio: CGFloat
     /// The width the picture is shown at, in points: it is read at that size, not the file's.
     let points: CGFloat
 
@@ -36,33 +38,15 @@ struct CardArtwork: View {
                             .interpolation(.high)
                             .frame(width: geo.size.width, height: FLCard.size.height * scale)
                             .offset(y: -FLCard.header * scale)
-                    } else if !CardShape.isClamped(image.size) {
-                        // The card has the picture's shape, so nothing is cropped
+                    } else {
+                        // Fills the card edge to edge. Past the clamp the picture is cropped: a tall one keeps
+                        // its top, where plugins put their name, a wide one its middle
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
-                            // Fill and clip, so a picture whose shape differs (just retaken, EXIF-rotated) isn't stretched
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height)
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                             .clipped()
-                    } else {
-                        // Clamped (very tall or wide): whole, on the halftone, instead of a cropped slice
-                        ZStack {
-                            if let background = FLCard.background {
-                                Image(nsImage: background)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .aspectRatio(contentMode: .fill)
-                            }
-                            Image(nsImage: image)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .shadow(color: Color.black.opacity(0.7), radius: 1.5 * scale, y: scale)
-                                .padding(2 * scale)
-                        }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
                     }
                 } else if loaded {
                     FLCard(title: title, vendor: vendor)
@@ -85,7 +69,7 @@ struct CardArtwork: View {
             .onChange(of: busy) { if !$0 { load() } }
     }
 
-    private var maxPixels: Int { PictureSize.pixels(points: points * max(1, 1 / ratio)) }
+    private var maxPixels: Int { CardShape.maxPixels(card: ratio, picture: pictureRatio, points: points) }
 
     private func load() {
         guard let url = url else { loaded = true; return }
@@ -105,8 +89,17 @@ struct PluginCardView: View, Equatable {
     let t: L10n
     /// A retaken picture keeps its URL, so the state alone would not redraw the new shape.
     let ratio: CGFloat
+    let pictureRatio: CGFloat
 
-    static func == (a: PluginCardView, b: PluginCardView) -> Bool { a.state == b.state && a.ratio == b.ratio }
+    static func == (a: PluginCardView, b: PluginCardView) -> Bool {
+        a.state == b.state && a.ratio == b.ratio && a.pictureRatio == b.pictureRatio
+    }
+
+    /// The name, and the variants under it when there are some.
+    private static func textHeight(_ row: CatalogRow) -> CGFloat { row.variants.isEmpty ? 16 : 30 }
+
+    /// Everything under the picture: the gap above the text, then the text.
+    static func captionHeight(_ row: CatalogRow) -> CGFloat { 6 + textHeight(row) }
 
     @State private var hovered = false
     private var isSelected: Bool { model.expanded == row.id }
@@ -116,15 +109,32 @@ struct PluginCardView: View, Equatable {
 
     var body: some View {
         let art = model.artwork(of: row)
-        return VStack(alignment: .leading, spacing: 0) {
+        let disabled = row.plugin?.isDisabled == true
+        // The picture is the card, the name sits under it on the page: no box around either
+        return VStack(alignment: .leading, spacing: 6) {
             CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, ratio: ratio, points: PictureSize.card)
+                        hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, ratio: ratio, pictureRatio: pictureRatio,
+                        points: Masonry.maxColumn)
                 .id(art?.url)
                 .overlay(LED(level: model.level(of: row), running: isRunning, label: t.level(model.level(of: row)))
                     .frame(width: 18, height: 18)
                     .background(Circle().fill(Color.chassis.opacity(0.75)))
                     .padding(4), alignment: .topLeading)
                 .overlay(Group { if model.isNew(row) { NewBadge(t: t).padding(6) } }, alignment: .bottomLeading)
+                .overlay(LabelStripe(color: model.labelColor(of: row)), alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                // One layer per picture: dozens of them are on screen, and scrolling moves each of their parts
+                .drawingGroup()
+                .overlay(Group {
+                    if model.usesFL {
+                        PluginStar(row: row, model: model, t: t, size: 12)
+                            .background(Circle().fill(Color.chassis.opacity(0.75)))
+                            .padding(2)
+                    }
+                }, alignment: .topTrailing)
+                .overlay(RoundedRectangle(cornerRadius: 10)
+                    .stroke(isSelected ? Color.accent : Color.white.opacity(hovered ? 0.35 : 0.06),
+                            lineWidth: isSelected ? 2 : 1))
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.name)
                     .font(.system(size: 12, weight: .semibold))
@@ -137,26 +147,12 @@ struct PluginCardView: View, Equatable {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 2)
+            // Fixed, so the gallery knows where each column ends before drawing it
+            .frame(maxWidth: .infinity, minHeight: Self.textHeight(row), maxHeight: Self.textHeight(row), alignment: .topLeading)
         }
-        .opacity(row.plugin?.isDisabled == true ? 0.45 : 1)
-        .background(hovered || isSelected ? Color.raised : Color.inset)
-        .overlay(LabelStripe(color: model.labelColor(of: row)), alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        // One layer per card: dozens of them are on screen, and scrolling moves each of their parts
-        .drawingGroup()
-        .overlay(Group {
-            if model.usesFL {
-                PluginStar(row: row, model: model, t: t, size: 12)
-                    .background(Circle().fill(Color.chassis.opacity(0.75)))
-                    .opacity(row.plugin?.isDisabled == true ? 0.45 : 1)
-                    .padding(2)
-            }
-        }, alignment: .topTrailing)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accent : .clear, lineWidth: 2))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .opacity(disabled ? 0.45 : 1)
+        .contentShape(Rectangle())
         .help(row.vendor.isEmpty ? row.name : "\(row.name) · \(row.vendor)")
         .onHover { hovered = $0 && !SmoothScrollView.isScrolling }
         .onTapGesture(perform: toggle)
@@ -246,8 +242,10 @@ struct PluginDetailPanel: View {
     private var artwork: some View {
         let picture = model.picture(of: row)
         let art = model.artwork(of: row)
+        let shape = model.cardShape(of: row)
         return CardArtwork(title: row.name, vendor: row.vendor, url: art?.url,
-                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy, ratio: model.cardRatio(of: row), points: 640)
+                           hasHeader: art?.hasHeader ?? false, busy: model.pictures.busy,
+                           ratio: shape.card, pictureRatio: shape.picture, points: 640)
             .id(art?.url)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)

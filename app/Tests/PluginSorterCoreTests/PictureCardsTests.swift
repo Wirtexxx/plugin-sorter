@@ -67,6 +67,16 @@ struct PictureCardsTests {
         #expect(PictureChoice.artwork(fl: fl, shot: URL(fileURLWithPath: "/p/full.png"))?.url == fl.picture)
     }
 
+    @Test func onlyAPictureTheUserChoseInFLSparesACapture() {
+        // FL's own pictures and our 208×128 copies are too small for a card: the app takes its own
+        #expect(!PictureChoice.flPictureIsFinal(favorite("A", source: .screenshot)))
+        #expect(!PictureChoice.flPictureIsFinal(favorite("A", source: .card)))
+        #expect(!PictureChoice.flPictureIsFinal(favorite("A", source: nil)))
+        #expect(!PictureChoice.flPictureIsFinal(favorite("A", hasPicture: false, source: nil)))
+        #expect(PictureChoice.flPictureIsFinal(favorite("A", source: .custom)))
+        #expect(!PictureChoice.flPictureIsFinal(nil))
+    }
+
     @Test func withoutAFullPictureFLsIsShown() {
         let fl = favorite("A", source: .screenshot)
         #expect(PictureChoice.artwork(fl: fl, shot: nil)?.url == fl.picture)
