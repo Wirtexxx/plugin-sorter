@@ -14,8 +14,12 @@ NEW="build/staging/Plugin Sorter.app"
 TARGET_MACOS=11
 # Loads plugins so the app doesn't have to: its own program, without a window of its own or the app's Keychain access
 HELPER="$NEW/Contents/Helpers/PluginSorterHelper.app"
-HELPER_SOURCES=(Helper/HelperMain.swift Sources/Helper.swift Sources/HelperModes.swift Sources/PluginFormat.swift
-                Sources/ProbeHelper.swift Sources/TagsHelper.swift Sources/CaptureHelper.swift Sources/Thumbnail.swift)
+HELPER_SOURCES=(Helper/HelperMain.swift Sources/Helper/Helper.swift Sources/Helper/HelperModes.swift Sources/Models/PluginFormat.swift
+                Sources/Helper/ProbeHelper.swift Sources/Helper/TagsHelper.swift Sources/Helper/CaptureHelper.swift
+                Sources/Services/Pictures/Thumbnail.swift)
+# Every Swift file under Sources, in any folder (names are unique, since this is one compiler call)
+SOURCES=()
+while IFS= read -r file; do SOURCES+=("$file"); done < <(find Sources -name '*.swift' | sort)
 
 rm -rf build/staging build/AppIcon.iconset
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources" "$HELPER/Contents/MacOS" build/AppIcon.iconset
@@ -25,7 +29,7 @@ for arch in arm64 x86_64; do
   # Warn about slow type-checking locally: CI runs an older compiler that turns it into a hard error
   swiftc -O -parse-as-library -target "$arch-apple-macos$TARGET_MACOS" \
     -Xfrontend -warn-long-expression-type-checking=200 \
-    Sources/*.swift -o "build/PluginSorter-$arch"
+    "${SOURCES[@]}" -o "build/PluginSorter-$arch"
   swiftc -O -parse-as-library -target "$arch-apple-macos$TARGET_MACOS" \
     "${HELPER_SOURCES[@]}" -o "build/PluginSorterHelper-$arch"
 done

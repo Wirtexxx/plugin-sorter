@@ -10,7 +10,7 @@ let package = Package(
         .target(
             name: "PluginSorterCore",
             path: "Sources",
-            exclude: ["PluginSorterApp.swift"],
+            exclude: ["App/PluginSorterApp.swift"],
         ),
         .testTarget(
             name: "PluginSorterCoreTests",
