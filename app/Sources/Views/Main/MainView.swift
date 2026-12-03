@@ -16,21 +16,23 @@ struct MainView: View {
     @State var bannerOpen = false
     /// Width of the card grid, measured: the columns are laid out from it.
     @State var gridWidth: CGFloat = 0
+    /// The width the columns will take once the window stops changing.
+    @State var pendingGridWidth: DispatchWorkItem?
     @AppStorage("viewMode") var viewMode: PluginViewMode = .list
 
     var body: some View {
         VStack(spacing: 10) {
             header
             if let banner = model.banner { bannerView(banner) }
-            HStack(spacing: 10) {
-                // Gives way to the panel instead of pushing it, and the rest of the window, off screen
-                list.frame(minWidth: 0, maxWidth: .infinity)
-                if let row = panelRow {
-                    PluginDetailPanel(row: row, model: model, t: t)
-                        .id(row.id)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
+            // The panel lies over the list's right edge: the cards keep their width, so opening it lays nothing out again
+            list.frame(minWidth: 0, maxWidth: .infinity)
+                .overlay(Group {
+                    if let row = panelRow {
+                        PluginDetailPanel(row: row, model: model, t: t)
+                            .id(row.id)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }, alignment: .trailing)
             TasksView(model: model, t: t)
         }
         .animation(Motion.reduced ? nil : .easeOut(duration: 0.2), value: model.banner?.id)

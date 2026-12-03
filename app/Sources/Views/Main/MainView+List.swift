@@ -38,7 +38,7 @@ extension MainView {
                 .background(GeometryReader { geo in
                     Color.clear
                         .onAppear { gridWidth = max(0, geo.size.width - 2 * sideInset) }
-                        .onChange(of: geo.size.width) { gridWidth = max(0, $0 - 2 * sideInset) }
+                        .onChange(of: geo.size.width) { settleGridWidth(max(0, $0 - 2 * sideInset)) }
                 })
                 // Only the fades are clipped, or they'd paint over the card's rounded corners.
                 // A clip on the list itself would mask all of it in every frame of the scroll.
@@ -53,6 +53,15 @@ extension MainView {
         }
         .frame(maxHeight: .infinity)
         .card()
+    }
+
+    /// While the window is dragged the columns wait for it to pause: laying every card out again in each frame
+    /// of the drag is what made it stutter.
+    private func settleGridWidth(_ width: CGFloat) {
+        pendingGridWidth?.cancel()
+        let work = DispatchWorkItem { gridWidth = width }
+        pendingGridWidth = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     /// Space at the list's sides: more around the cards, which have no boxes to set them apart.
