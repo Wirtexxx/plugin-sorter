@@ -41,7 +41,7 @@ struct CardPicturesTests {
         let pictures = CardPictures()
         _ = pictures.image(at: url, maxPixels: 64)
         _ = try writePicture("a.png", width: 32, modified: Date(timeIntervalSince1970: 2_000_000))
-        #expect(pictures.image(at: url, maxPixels: 64)?.representations.first?.pixelsWide == 32)
+        #expect(pixelWidth(of: pictures.image(at: url, maxPixels: 64)) == 32)
     }
 
     @Test func aRemovedPictureIsForgotten() throws {
@@ -71,22 +71,19 @@ extension CardPicturesTests {
     @Test func aBigPictureIsReadAtTheSizeAsked() throws {
         let url = try writePicture("big.png", width: 2000, height: 1000, modified: Date())
         let image = try #require(CardPictures().image(at: url, maxPixels: 400))
-        let rep = try #require(image.representations.first)
-        #expect(max(rep.pixelsWide, rep.pixelsHigh) == 400)
+        #expect(try #require(pixelSize(of: image)).longestSide == 400)
     }
 
     @Test func aSmallPictureIsNeverBlownUp() throws {
         let url = try writePicture("small.png", width: 100, height: 50, modified: Date())
-        let rep = try #require(CardPictures().image(at: url, maxPixels: 400)?.representations.first)
-        #expect(rep.pixelsWide == 100)
+        #expect(pixelWidth(of: CardPictures().image(at: url, maxPixels: 400)) == 100)
     }
 
     @Test func twoSizesOfOnePictureAreKeptApart() throws {
         let url = try writePicture("big.png", width: 2000, height: 1000, modified: Date())
         let pictures = CardPictures()
         _ = pictures.image(at: url, maxPixels: 300)
-        let rep = try #require(pictures.image(at: url, maxPixels: 1200)?.representations.first)
-        #expect(rep.pixelsWide == 1200)
+        #expect(pixelWidth(of: pictures.image(at: url, maxPixels: 1200)) == 1200)
         #expect(pictures.cached(at: url, maxPixels: 300) != nil)
     }
 
@@ -105,8 +102,7 @@ extension CardPicturesTests {
         // The original can't be decoded any more, but hasn't changed as far as its date says
         try Data("not a picture".utf8).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
-        let rep = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400)?.representations.first)
-        #expect(rep.pixelsWide == 400)
+        #expect(pixelWidth(of: CardPictures(diskCache: cache).image(at: url, maxPixels: 400)) == 400)
     }
 
     @Test func aRetakenPictureIsNotTakenFromTheDisk() throws {
@@ -114,9 +110,16 @@ extension CardPicturesTests {
         let cache = dir.path("thumbs")
         _ = CardPictures(diskCache: cache).image(at: url, maxPixels: 400)
         _ = try writePicture("a.png", width: 300, modified: Date(timeIntervalSince1970: 2_000_000))
-        let rep = try #require(CardPictures(diskCache: cache).image(at: url, maxPixels: 400)?.representations.first)
-        #expect(rep.pixelsWide == 300)
+        #expect(pixelWidth(of: CardPictures(diskCache: cache).image(at: url, maxPixels: 400)) == 300)
         // The old copy goes: the folder doesn't grow with every retake
         #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
     }
 }
+
+/// The picture's real pixels, from its CGImage: `NSImage.representations` reports points on newer macOS.
+private func pixelSize(of image: NSImage?) -> (width: Int, height: Int, longestSide: Int)? {
+    guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    return (cg.width, cg.height, max(cg.width, cg.height))
+}
+
+private func pixelWidth(of image: NSImage?) -> Int? { pixelSize(of: image)?.width }

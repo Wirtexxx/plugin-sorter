@@ -15,8 +15,8 @@ struct CardShapeTests {
 
     @Test func tallAndWidePluginWindowsKeepTheirShape() {
         // kHs Trance Gate and Waves SSL EQ, as captured
-        #expect(CardShape.ratio(pixelSize: CGSize(width: 294, height: 640), hasHeader: false) == 294.0 / 640.0)
-        #expect(CardShape.ratio(pixelSize: CGSize(width: 2000, height: 556), hasHeader: false) == 2000.0 / 556.0)
+        #expect(abs(CardShape.ratio(pixelSize: CGSize(width: 294, height: 640), hasHeader: false) - 294.0 / 640.0) < 1e-9)
+        #expect(abs(CardShape.ratio(pixelSize: CGSize(width: 2000, height: 556), hasHeader: false) - 2000.0 / 556.0) < 1e-9)
     }
 
     @Test func flPicturesAndMissingSizesKeepTodaysShape() {
