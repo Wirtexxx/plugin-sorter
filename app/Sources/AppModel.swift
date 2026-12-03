@@ -146,6 +146,19 @@ final class AppModel: ObservableObject {
     /// The plugin of the uninstall running now.
     private var uninstalling: String?
     private let refreshes = Debouncer(delay: 0.3)
+    /// Reads the cards' pictures ahead once things have settled, so scrolling finds them ready.
+    private let warmings = Debouncer(delay: 1)
+    /// Whether the window coming back needs a rescan, from the plugin and FL folders' dates.
+    private var gate = RefreshGate()
+    private let stamps = DispatchQueue(label: "plugin-sorter.stamps", qos: .utility)
+    /// When the window was last told a library changed, and whether a later telling is waiting.
+    private var lastForward = Date.distantPast
+    private var forwardWaiting = false
+    /// `shotTargets` and `wavesShots`, kept until the plugins or their pictures change: the gear menu asks on every redraw.
+    private var cachedShotTargets: [ManagedPlugin]?
+    private var cachedWavesShots: [FLPlugin]?
+    /// How many times `shotTargets` was built.
+    private(set) var shotTargetBuilds = 0
     var dialogs = Dialogs()
     /// `allRows`, kept until a library it's made from changes.
     private var cachedRows: [CatalogRow]?
@@ -156,6 +169,8 @@ final class AppModel: ObservableObject {
     private var cachedFindings: [CleanupFinding]?
     /// FL's pictures by favourite file, kept until they change: every card asks on every redraw.
     private var cachedPictures: [String: FLPlugin]?
+    /// Each card's shape by row, kept until the pictures change: reading a file's header on every redraw is slow.
+    private var cachedRatios: [String: (card: CGFloat, picture: CGFloat)] = [:]
 
     init(sorter: Sorter = Sorter(), manager: ManagerLibrary = ManagerLibrary(),
          favorites: FavoritesLibrary = FavoritesLibrary(), pictures: FLLibrary = FLLibrary(),
@@ -169,11 +184,28 @@ final class AppModel: ObservableObject {
         self.favorites = favorites
         self.pictures = pictures
 
-        // Any change in a library redraws the window
+        // Any change in a library redraws the window, at most every `forwardInterval`: a background check or scan
+        // changes something for every plugin, and the window would be drawn again for each
         for publisher in [sorter.objectWillChange, manager.objectWillChange,
                           favorites.objectWillChange, pictures.objectWillChange, labels.objectWillChange] {
-            publisher.receive(on: RunLoop.main).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+            publisher.sink { [weak self] _ in self?.forwardChange() }.store(in: &bag)
         }
+        let forgetTargets: (Any) -> Void = { [weak self] _ in
+            self?.cachedShotTargets = nil
+            self?.cachedWavesShots = nil
+            // A retake rewrites the file, so a new picture gets its new shape
+            self?.cachedRatios = [:]
+        }
+        manager.$plugins.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$entries.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$favorites.sink(receiveValue: forgetTargets).store(in: &bag)
+        favorites.$availability.sink(receiveValue: forgetTargets).store(in: &bag)
+        pictures.objectWillChange.sink(receiveValue: forgetTargets).store(in: &bag)
+        let warm: (Any) -> Void = { [weak self] _ in self?.warmings.schedule { self?.warmPictures() } }
+        manager.$plugins.sink(receiveValue: warm).store(in: &bag)
+        favorites.$favorites.sink(receiveValue: warm).store(in: &bag)
+        pictures.$plugins.sink(receiveValue: warm).store(in: &bag)
+        pictures.$localKeys.sink(receiveValue: warm).store(in: &bag)
         // Right away, not on the next run loop pass: a redraw must never see rows older than the data
         let forget: (Any) -> Void = { [weak self] _ in
             self?.cachedRows = nil
@@ -210,6 +242,32 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.scheduleRefresh() }
             .store(in: &bag)
+    }
+
+    /// How often at most a burst of library changes redraws the window.
+    static let forwardInterval: TimeInterval = 0.05
+
+    /// Tells the window a library changed: at once after a quiet spell, otherwise once more when the
+    /// interval is up, so the last change of a burst is never lost.
+    private func forwardChange() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.forwardChange() }
+            return
+        }
+        guard !forwardWaiting else { return }
+        let wait = Self.forwardInterval - Date().timeIntervalSince(lastForward)
+        if wait <= 0 {
+            lastForward = Date()
+            objectWillChange.send()
+            return
+        }
+        forwardWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self = self else { return }
+            self.forwardWaiting = false
+            self.lastForward = Date()
+            self.objectWillChange.send()
+        }
     }
 
     // MARK: - Rows
@@ -336,15 +394,47 @@ final class AppModel: ObservableObject {
 
     /// A refresh when things have calmed down. The window coming to the front is often a side effect of
     /// our own work: the password dialog closing, a helper that took the focus for a screenshot going away.
-    /// What runs then reports back with a scan of its own.
-    func scheduleRefresh() {
+    /// What runs then reports back with a scan of its own. Coming back with nothing changed on disk
+    /// scans nothing; `force` scans anyway, for work of ours that wrote where the stamp doesn't look.
+    func scheduleRefresh(force: Bool = false) {
         guard !sorter.running, !manager.busy, !pictures.capturingAll else { return }
-        refreshes.schedule { [weak self] in self?.refresh() }
+        refreshes.schedule { [weak self] in
+            if force { self?.refresh() } else { self?.refreshIfChanged() }
+        }
+    }
+
+    private func refreshIfChanged() {
+        stamps.async {
+            let stamp = FolderStamp.take(FolderStamp.appPlaces)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.gate.needsScan(stamp, now: Date()) else { return }
+                self.refresh(stamp: stamp)
+            }
+        }
+    }
+
+    /// Every card's picture at the grid's size, read in the background behind what's on screen.
+    private func warmPictures() {
+        PictureLoader.shared.warm(allRows.compactMap { row in
+            artwork(of: row).map { art in
+                let shape = cardShape(of: row)
+                return (art.url, CardShape.gridPixels(card: shape.card, picture: shape.picture))
+            }
+        })
     }
 
     /// Rescans everything.
     func refresh() {
+        stamps.async {
+            let stamp = FolderStamp.take(FolderStamp.appPlaces)
+            DispatchQueue.main.async { [weak self] in self?.refresh(stamp: stamp) }
+        }
+    }
+
+    /// `stamp` was taken before the scans start, so whatever lands while they run changes the next stamp.
+    private func refresh(stamp: [String: Date]) {
         guard !Helper.isHelper() else { return }
+        gate.scanned(stamp, at: Date())
         findFL()
         manager.scan()
         favorites.scan()
@@ -421,6 +511,10 @@ final class AppModel: ObservableObject {
     /// Third-party favourites that are FL's plugin picks; stock ones aren't ours to sort or picture.
     var pictureTargets: [FLPlugin] { pictures.plugins.filter { !$0.isStock } }
     var missingPictures: [FLPlugin] { pictures.missing.filter { !$0.isStock } }
+    /// Cards of ours the database may have a real picture for: part of the task until looked up once.
+    var replaceableCards: [FLPlugin] { pictures.uncheckedCards }
+    /// What the pictures task still has to do: favourites with no picture and cards not yet looked up.
+    var picturesLeft: Int { missingPictures.count + replaceableCards.count }
     var categoryTotal: Int { favorites.favorites.filter { !$0.isStock }.count }
 
     /// Nothing left in any task. False until everything is read: every count is 0 before that.
@@ -428,7 +522,7 @@ final class AppModel: ObservableObject {
     var tasksAllDone: Bool {
         guard sorter.loaded, sorter.applied || sorter.moves.isEmpty else { return false }
         guard usesFL else { return true }
-        return favorites.loaded && pictures.loaded && favorites.unsorted.isEmpty && missingPictures.isEmpty
+        return favorites.loaded && pictures.loaded && favorites.unsorted.isEmpty && picturesLeft == 0
             && !favorites.busy && !pictures.busy
     }
 
@@ -489,50 +583,127 @@ final class AppModel: ObservableObject {
 
     /// Hands the plugin's screenshot to its new favourite, when the app has one.
     private func adoptShot(of row: CatalogRow) -> ((URL) -> Void)? {
-        guard let shot = row.plugin.flatMap({ pictures.localPicture(of: $0.key) }) else { return nil }
+        guard let shot = localShot(of: row) else { return nil }
         return { [weak self] fst in self?.pictures.adopt(shot, for: fst) }
     }
 
     /// What the card shows: FL's picture, or our screenshot, which beats a generated card in FL.
     func artwork(of row: CatalogRow) -> (url: URL, hasHeader: Bool)? {
-        let shot = row.plugin.flatMap { pictures.localPicture(of: $0.key) }
-        if let picture = picture(of: row), picture.hasPicture, picture.source != .card || shot == nil {
-            return (picture.picture, picture.source != nil)
-        }
-        return shot.map { ($0, false) }
+        PictureChoice.artwork(fl: picture(of: row), shot: localShot(of: row))
     }
 
-    /// Plugins still without a real picture, which a capture of everything would open.
+    /// The shape of the row's card: its picture's own, read from the file's header.
+    func cardRatio(of row: CatalogRow) -> CGFloat { cardShape(of: row).card }
+
+    /// The card's shape and its picture's own, which is cropped to the card when they differ.
+    func cardShape(of row: CatalogRow) -> (card: CGFloat, picture: CGFloat) {
+        if let shape = cachedRatios[row.id] { return shape }
+        let art = artwork(of: row)
+        let hasHeader = art?.hasHeader ?? false
+        let size = art.flatMap { $0.hasHeader ? nil : PictureShapes.shared.pixelSize(at: $0.url) }
+        let shape = (card: CardShape.ratio(pixelSize: size, hasHeader: hasHeader),
+                     picture: CardShape.pictureRatio(pixelSize: size, hasHeader: hasHeader))
+        cachedRatios[row.id] = shape
+        return shape
+    }
+
+    /// The app's own picture of the row: a screenshot, or one from the database (Waves ones too, by FL's name).
+    private func localShot(of row: CatalogRow) -> URL? {
+        row.pictureKeys.first.flatMap { pictures.localPicture(of: $0) }
+    }
+
+    /// Rows the database may have a picture for: every one without, not only FL's favourites.
+    private var databaseWanted: [String: [String]] {
+        PictureTargets.database(allRows) { artwork(of: $0) != nil }
+    }
+
+    /// Plugins still without a full-size picture of the app's own, which a capture of everything would open.
     var shotTargets: [ManagedPlugin] {
-        let pictured = allRows.filter { row in
-            picture(of: row).map { $0.hasPicture && $0.source != .card } ?? false
-        }.compactMap { $0.plugin?.key }
+        if let targets = cachedShotTargets { return targets }
+        shotTargetBuilds += 1
+        // A picture in FL is no reason to skip one: it's 208×128, too small for a card, unless the user chose it
+        let pictured = allRows.filter { PictureChoice.flPictureIsFinal(picture(of: $0)) }.compactMap { $0.plugin?.key }
         let failed = pictures.failedKeys(among: manager.plugins)
-        return LocalPictures.targets(manager.plugins, skipping: pictures.localKeys.union(pictured).union(failed))
+        // Our own shots taken at the old small size are taken again; pictures from the database never are
+        let blurry = Set(manager.plugins.filter { plugin in
+            guard let url = pictures.localPicture(of: plugin.key), pictures.downloadedSHA(of: plugin.key) == nil,
+                  let size = PictureShapes.shared.pixelSize(at: url) else { return false }
+            return LocalPictures.isLowResolution(size)
+        }.map(\.key))
+        let targets = LocalPictures.targets(manager.plugins,
+                                            skipping: pictures.localKeys.union(pictured).subtracting(blurry).union(failed))
+        cachedShotTargets = targets
+        return targets
     }
 
     /// Waves favourites a capture of everything photographs straight into FL, each through its own Audio Unit.
-    var wavesShots: [FLPlugin] { pictures.plugins.filter(\.needsWavesShot) }
+    var wavesShots: [FLPlugin] {
+        if let shots = cachedWavesShots { return shots }
+        let shots = pictures.plugins.filter(\.needsWavesShot)
+        cachedWavesShots = shots
+        return shots
+    }
 
     /// Plugins that wouldn't open last time and are left out of a capture until asked for.
     var failedShots: Int { pictures.failedKeys(among: manager.plugins).count }
 
-    /// Asks first: the plugins' windows take over the screen for a while.
+    /// The shared database first, then a capture of whatever it didn't have.
     func captureAllPictures() {
+        var wanted = Dictionary(shotTargets.map { ($0.key, $0.pictureKeys) }, uniquingKeysWith: { a, _ in a })
+        for waves in wavesShots { wanted[PictureKey.waves(waves.title)] = [PictureKey.waves(waves.title)] }
+        wanted.merge(databaseWanted) { a, _ in a }
+        wanted.merge(pictures.downloadedPictures(among: manager.plugins)) { a, _ in a }
+        guard !wanted.isEmpty else { return }
+        pictures.fetchFromDatabase(wanted) { self.captureRemainingPictures() }
+    }
+
+    /// Waves favourites with a picture of ours, by favourite: they go into FL without opening a plugin.
+    private func wavesPictures(_ waves: [FLPlugin]) -> [String: URL] {
+        var shots: [String: URL] = [:]
+        for plugin in waves where FLFavorites.normalize(plugin.info.vendor) == "waves" {
+            shots[plugin.id] = pictures.localPicture(of: PictureKey.waves(plugin.title))
+        }
+        return shots
+    }
+
+    /// Asks first: the plugins' windows take over the screen for a while.
+    private func captureRemainingPictures() {
         let targets = shotTargets
         let waves = wavesShots
-        guard !targets.isEmpty || !waves.isEmpty else { return }
+        let wavesLocal = wavesPictures(waves)
+        let wavesToOpen = waves.filter { wavesLocal[$0.id] == nil }
+        guard !targets.isEmpty || !wavesToOpen.isEmpty else {
+            // Everything came from the database: nothing to open, only FL to fill
+            if !waves.isEmpty { whenFLClosed { self.pictures.generate(waves, screenshots: false, local: wavesLocal) } }
+            return
+        }
         let t = L10n(lang: currentLanguage)
         let alert = NSAlert()
-        alert.messageText = t("capture.confirm", targets.count + waves.count)
+        alert.messageText = t("capture.confirm", targets.count + wavesToOpen.count)
         alert.informativeText = t("capture.confirmInfo")
         alert.addButton(withTitle: t("capture.start"))
         alert.addButton(withTitle: t("mgr.cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         guard !waves.isEmpty else { return pictures.captureAll(targets) }
         whenFLClosed {
-            self.pictures.captureAll(targets) { self.pictures.generate(waves, screenshots: true) }
+            self.pictures.captureAll(targets) { self.pictures.generate(waves, screenshots: true, local: wavesLocal) }
         }
+    }
+
+    /// Shown only with `defaults write io.github.wirtexxx.plugin-sorter authorTools -bool YES`.
+    var showsAuthorTools: Bool { UserDefaults.standard.bool(forKey: "authorTools") }
+
+    /// The author fills the shared picture database: pick the local copy of its repository.
+    func exportPicturesForDatabase() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = L10n(lang: currentLanguage)("gear.exportPictures")
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let plugins = LocalPictures.targets(manager.plugins, skipping: [])
+        let waves = pictures.plugins.filter { FLFavorites.normalize($0.info.vendor) == "waves" }
+        pictures.exportForDatabase(plugins, waves: waves, into: folder)
     }
 
     func retryFailedPictures() {
@@ -546,14 +717,37 @@ final class AppModel: ObservableObject {
         manager.uninstall(plugin, leftovers: leftovers, receipts: receipts)
     }
 
-    /// The pictures task: favourites with a screenshot of ours get it without opening the plugin.
+    /// The pictures task: the shared database first, then favourites with a picture of ours get it
+    /// without opening the plugin, and only the rest are opened.
     func addMissingPictures() {
-        var shots: [String: URL] = [:]
+        let cards = replaceableCards
+        let asked = missingPictures + cards
+        let ids = Set(asked.map(\.id))
+        var wanted: [String: [String]] = [:]
+        for row in allRows where row.favorites.contains(where: { ids.contains($0.id) }) {
+            if let plugin = row.plugin, !plugin.isWaveShell { wanted[plugin.key] = plugin.pictureKeys }
+        }
+        for plugin in asked where FLFavorites.normalize(plugin.info.vendor) == "waves" {
+            wanted[PictureKey.waves(plugin.title)] = [PictureKey.waves(plugin.title)]
+        }
+        wanted.merge(databaseWanted) { a, _ in a }
+        wanted.merge(pictures.downloadedPictures(among: manager.plugins)) { a, _ in a }
+        pictures.fetchFromDatabase(wanted) {
+            // Looked up only when the database answered; offline they stay in the task for next time
+            if !self.pictures.databaseUnreachable { self.pictures.markChecked(cards) }
+            self.addPicturesToFL(cards: cards)
+        }
+    }
+
+    /// Cards are replaced only by a picture we have; they're never opened for a screenshot here.
+    private func addPicturesToFL(cards: [FLPlugin]) {
+        let missing = missingPictures
+        var shots = wavesPictures(missing + cards)
         for row in allRows {
             guard let shot = row.plugin.flatMap({ pictures.localPicture(of: $0.key) }) else { continue }
             for favorite in row.favorites { shots[favorite.id] = shot }
         }
-        let targets = missingPictures
+        let targets = PictureTargets.add(missing: missing, cards: cards, shots: shots)
         whenFLClosed { self.pictures.generate(targets, screenshots: true, local: shots) }
     }
 
@@ -566,7 +760,10 @@ final class AppModel: ObservableObject {
     private func preferred(_ row: CatalogRow) -> InstalledEntry? {
         let usable = row.entries.filter { favorites.availability[$0.id] != .removed }
         let rank = { (entry: InstalledEntry) in Self.preference.firstIndex(of: entry.format) ?? Self.preference.count }
-        return (usable.isEmpty ? row.entries : usable).min { rank($0) < rank($1) }
+        // A joined Mono/Stereo row stars its Stereo version, then the best format of it
+        return (usable.isEmpty ? row.entries : usable).min {
+            (ChannelVariant.rank($0), rank($0)) < (ChannelVariant.rank($1), rank($1))
+        }
     }
 
     private func observeStatuses() {
@@ -609,9 +806,10 @@ final class AppModel: ObservableObject {
             guard let self = self, status != .idle else { return }
             var isError = false
             if case .failed = status { isError = true }
+            if status == .databaseUnreachable { isError = true }
             if case .captured(_, let failed) = status {
                 isError = !failed.isEmpty   // stays up: it names the plugins
-                self.scheduleRefresh()
+                self.scheduleRefresh(force: true)
             }
             self.show(Banner(source: .pictures(status), isError: isError, undo: nil))
         }.store(in: &bag)

@@ -67,25 +67,39 @@ struct TasksView: View {
     private var categories: some View {
         let favorites = model.favorites
         let remaining = favorites.unsorted.count
-        let working = favorites.busy && !favorites.current.isEmpty
-        return TaskCard(title: t("task.categories"),
-                        detail: working ? "\(t("fav.reading")) · \(favorites.current)" : t("task.categories.left", remaining),
-                        remaining: remaining, total: max(model.categoryTotal, remaining),
-                        progress: nil, busy: favorites.busy,
-                        action: t("task.sort"), run: { model.whenFLClosed { favorites.sortByCategory() } },
-                        canUndo: favorites.canUnsort, undo: { model.whenFLClosed { favorites.unsort() } }, t: t)
+        return LiveTask(live: favorites.live) { live in
+            let current = live.step?.current ?? ""
+            let working = favorites.busy && !current.isEmpty
+            return TaskCard(title: t("task.categories"),
+                            detail: working ? "\(t("fav.reading")) · \(current)" : t("task.categories.left", remaining),
+                            remaining: remaining, total: max(model.categoryTotal, remaining),
+                            progress: nil, busy: favorites.busy,
+                            action: t("task.sort"), run: { model.whenFLClosed { favorites.sortByCategory() } },
+                            canUndo: favorites.canUnsort, undo: { model.whenFLClosed { favorites.unsort() } }, t: t)
+        }
     }
 
     private var pictures: some View {
         let library = model.pictures
-        let remaining = model.missingPictures.count
-        return TaskCard(title: t("task.pictures"),
-                        detail: library.busy ? "\(t("fl.capturing")) · \(library.current)" : t("task.pictures.left", remaining),
-                        remaining: remaining, total: max(model.pictureTargets.count, remaining),
-                        progress: library.busy ? library.progress : nil, busy: library.busy,
-                        action: t("task.add"), run: { model.addMissingPictures() },
-                        canUndo: !library.mine.isEmpty, undo: { model.whenFLClosed { library.remove(library.mine) } }, t: t)
+        let remaining = model.picturesLeft
+        return LiveTask(live: library.live) { live in
+            TaskCard(title: t("task.pictures"),
+                     detail: library.downloading ? t("pictures.downloading")
+                         : library.busy ? "\(t("fl.capturing")) · \(live.step?.current ?? "")" : t("task.pictures.left", remaining),
+                     remaining: remaining, total: max(model.pictureTargets.count, remaining),
+                     progress: library.busy ? live.fraction : nil, busy: library.busy,
+                     action: t("task.add"), actionHelp: t("pictures.networkHint"), run: { model.addMissingPictures() },
+                     canUndo: !library.mine.isEmpty, undo: { model.whenFLClosed { library.remove(library.mine) } }, t: t)
+        }
     }
+}
+
+/// A task card whose detail follows the job step by step: only it is drawn again for each step.
+private struct LiveTask<Content: View>: View {
+    @ObservedObject var live: LiveProgress
+    let content: (LiveProgress) -> Content
+
+    var body: some View { content(live) }
 }
 
 private struct TaskCard: View {
@@ -96,6 +110,7 @@ private struct TaskCard: View {
     let progress: Double?
     let busy: Bool
     let action: String
+    var actionHelp: String? = nil
     let run: () -> Void
     let canUndo: Bool
     let undo: () -> Void
@@ -116,6 +131,7 @@ private struct TaskCard: View {
                     if remaining > 0 || busy {
                         Button(action, action: run)
                             .buttonStyle(PillButtonStyle(primary: true, compact: true))
+                            .help(actionHelp ?? "")
                             .disabled(busy)
                     }
                     if canUndo || (remaining == 0 && !busy) {

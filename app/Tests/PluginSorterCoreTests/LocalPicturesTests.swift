@@ -108,6 +108,23 @@ struct FailedShotsTests {
         #expect(library.localKeys.count < 50)
     }
 
+    @Test @MainActor func captureStepsDoNotRedrawTheWindow() async {
+        // Plugins that give no picture: the only changes left are the steps themselves
+        let library = FLLibrary(demo: true, local: LocalPictures(directory: dir.path("p")), shooter: { _ in nil })
+        var changes = 0
+        let watch = library.objectWillChange.sink { changes += 1 }
+        var steps = 0
+        let watchSteps = library.live.$step.dropFirst().sink { _ in steps += 1 }
+        library.captureAll((0..<10).map { plugin("p\($0)") })
+        #expect(library.capturing)
+        await wait { !library.busy }
+        #expect(steps >= 10)
+        #expect(changes < 10)
+        #expect(!library.capturing)
+        #expect(library.live.step == nil)
+        _ = (watch, watchSteps)
+    }
+
     @Test func aWaveShellIsNotOnePluginToPhotograph() {
         let shell = ManagedPlugin(key: "shell", name: "WaveShell1-AU 17.1", vendor: "Waves", bundles: plugin("shell").bundles)
         let targets = LocalPictures.targets([shell, plugin("au")], skipping: [])
@@ -172,21 +189,42 @@ struct PictureLoaderTests {
         let urls = (0..<4).map { dir.path("\($0).png") }
         let order = Recorder()
         let gate = DispatchSemaphore(value: 0)
-        let loader = PictureLoader { url in
+        let loader = PictureLoader { url, _ in
             if url == urls[0] { gate.wait() }
             order.add(url)
             return nil
         }
         var finished = 0
-        _ = loader.load(urls[0]) { _ in finished += 1 }      // busy with this one
+        _ = loader.load(urls[0], maxPixels: 64) { _ in finished += 1 }      // busy with this one
         try await Task.sleep(nanoseconds: 20_000_000)
-        _ = loader.load(urls[1]) { _ in finished += 1 }
-        let gone = loader.load(urls[2]) { _ in finished += 1 }
-        _ = loader.load(urls[3]) { _ in finished += 1 }
+        _ = loader.load(urls[1], maxPixels: 64) { _ in finished += 1 }
+        let gone = loader.load(urls[2], maxPixels: 64) { _ in finished += 1 }
+        _ = loader.load(urls[3], maxPixels: 64) { _ in finished += 1 }
         loader.cancel(gone)
         gate.signal()
         await wait { finished == 3 }
         #expect(order.urls == [urls[0], urls[3], urls[1]])
+    }
+
+    @Test @MainActor func warmingWaitsBehindCardsOnScreen() async throws {
+        let dir = try TempDir()
+        let warm = (0..<3).map { dir.path("warm\($0).png") }
+        let shown = dir.path("shown.png")
+        let order = Recorder()
+        let gate = DispatchSemaphore(value: 0)
+        let loader = PictureLoader { url, _ in
+            if url == warm[0] { gate.wait() }
+            order.add(url)
+            return nil
+        }
+        loader.warm(warm.map { ($0, 64) })                      // busy with the first one
+        try await Task.sleep(nanoseconds: 20_000_000)
+        var shownDone = false
+        _ = loader.load(shown, maxPixels: 64) { _ in shownDone = true }
+        gate.signal()
+        await wait { order.urls.count == 4 }
+        #expect(shownDone)
+        #expect(order.urls == [warm[0], shown, warm[1], warm[2]])
     }
 
     private final class Recorder {
@@ -231,5 +269,45 @@ struct WavesShotTests {
 
     @Test func otherVendorsAreNotTouched() {
         #expect(!favorite(vendor: "FabFilter", hasPicture: true, source: .card).needsWavesShot)
+    }
+}
+
+@Suite("Pictures from the shared database")
+struct DownloadedPicturesTests {
+    private let dir: TempDir
+    init() throws { dir = try TempDir() }
+
+    @Test func aDownloadIsRememberedAcrossLaunches() throws {
+        try LocalPictures(directory: dir.path("p")).saveDownloaded(Data([1]), for: "a|v", sha256: "s1")
+        let again = LocalPictures(directory: dir.path("p"))
+        #expect(again.downloadedSHA(of: "a|v") == "s1")
+        #expect(again.keys == ["a|v"])
+    }
+
+    @Test func anOwnScreenshotIsNoLongerFromTheDatabase() throws {
+        let pictures = LocalPictures(directory: dir.path("p"))
+        try pictures.saveDownloaded(Data([1]), for: "a|v", sha256: "s1")
+        try pictures.save(Data([2]), for: "a|v")
+        #expect(pictures.downloadedSHA(of: "a|v") == nil)
+        #expect(LocalPictures(directory: dir.path("p")).downloadedSHA(of: "a|v") == nil)
+    }
+
+    @Test func aRemovedPictureForgetsItsDownload() throws {
+        let pictures = LocalPictures(directory: dir.path("p"))
+        try pictures.saveDownloaded(Data([1]), for: "a|v", sha256: "s1")
+        pictures.remove("a|v")
+        #expect(pictures.downloadedSHA(of: "a|v") == nil)
+    }
+
+    @Test func shotsTakenAtTheOldSizeAreRetaken() {
+        #expect(LocalPictures.isLowResolution(CGSize(width: 294, height: 640)))
+        #expect(LocalPictures.isLowResolution(CGSize(width: 640, height: 266)))
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 1380, height: 1928)))
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 2000, height: 556)))
+    }
+
+    @Test func aSmallPluginWindowIsNotRetakenForever() {
+        // Captured whole, under the old limit: a new capture would come out the same size
+        #expect(!LocalPictures.isLowResolution(CGSize(width: 548, height: 164)))
     }
 }

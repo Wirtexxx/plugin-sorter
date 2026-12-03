@@ -14,6 +14,8 @@ struct MainView: View {
     @State private var gearHovered = false
     /// The banner on screen is shown in full.
     @State private var bannerOpen = false
+    /// Width of the card grid, measured: the columns are laid out from it.
+    @State private var gridWidth: CGFloat = 0
     @AppStorage("viewMode") private var viewMode: PluginViewMode = .list
 
     var body: some View {
@@ -21,7 +23,8 @@ struct MainView: View {
             header
             if let banner = model.banner { bannerView(banner) }
             HStack(spacing: 10) {
-                list
+                // Gives way to the panel instead of pushing it, and the rest of the window, off screen
+                list.frame(minWidth: 0, maxWidth: .infinity)
                 if let row = panelRow {
                     PluginDetailPanel(row: row, model: model, t: t)
                         .id(row.id)
@@ -143,11 +146,16 @@ struct MainView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
-            if let checking = model.manager.checking {
-                progressLine(t("main.checking", checking.done + 1, checking.total, checking.current), checking)
+            if model.manager.isChecking {
+                ProgressLine(live: model.manager.live,
+                             label: { t("main.checking", $0.done + 1, $0.total, $0.current) }) { EmptyView() }
             }
-            if let capture = model.pictures.capture {
-                progressLine(t("main.capturing", capture.done + 1, capture.total, capture.current), capture) {
+            if model.pictures.capturing {
+                let downloading = model.pictures.downloading
+                ProgressLine(live: model.pictures.live, label: { step in
+                    downloading ? t("main.downloading", step.done + 1, step.total)
+                        : t("main.capturing", step.done + 1, step.total, step.current)
+                }) {
                     let stopping = model.pictures.stopRequested
                     Button(t(stopping ? "main.stopping" : "gear.stopPictures")) { model.pictures.stopCapture() }
                         .buttonStyle(PillButtonStyle(compact: true))
@@ -272,7 +280,12 @@ struct MainView: View {
                 Button(t("gear.stopPictures")) { model.pictures.stopCapture() }
             } else {
                 Button(t("gear.allPictures")) { model.captureAllPictures() }
+                    .help(t("pictures.networkHint"))
                     .disabled(model.pictures.busy || (model.shotTargets.isEmpty && model.wavesShots.isEmpty))
+                if model.showsAuthorTools {
+                    Button(t("gear.exportPictures")) { model.exportPicturesForDatabase() }
+                        .disabled(model.pictures.busy)
+                }
                 if model.failedShots > 0 {
                     Button(t("gear.retryPictures", model.failedShots)) { model.retryFailedPictures() }
                         .disabled(model.pictures.busy)
@@ -315,31 +328,6 @@ struct MainView: View {
         menu.performActionForItem(at: item)
     }
 
-    private func progressLine<Accessory: View>(_ text: String, _ progress: CheckProgress,
-                                               @ViewBuilder accessory: () -> Accessory = { EmptyView() }) -> some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text(text)
-                    .font(.system(size: 12))
-                    .foregroundColor(.label)
-                    .lineLimit(1)
-                Spacer()
-                accessory()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.inset)
-                    Capsule()
-                        .fill(accentGradient)
-                        .frame(width: max(4, geo.size.width * CGFloat(progress.done) / CGFloat(max(progress.total, 1))))
-                }
-            }
-            .frame(height: 3)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-    }
-
     // MARK: - List
 
     private var list: some View {
@@ -360,18 +348,24 @@ struct MainView: View {
                                 }
                             }
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
-                                ForEach(rows) { row in
-                                    PluginCardView(row: row, model: model, state: model.state(of: row), t: t).equatable()
-                                }
-                            }
-                            .padding(.top, 2)
+                            cardColumns(rows)
+                                .padding(.top, 6)
                         }
                     }
-                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, sideInset)
                     .padding(.bottom, 8)
                     .background(SmoothScroll())
                 }
+                // Exactly the width it's given, whatever the cards inside ask for: columns as wide as the last
+                // measure would keep the grid from shrinking, and opening the panel would push the window's
+                // content past its edges. Measured here, less the side padding: the width the columns share
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { gridWidth = max(0, geo.size.width - 2 * sideInset) }
+                        .onChange(of: geo.size.width) { gridWidth = max(0, $0 - 2 * sideInset) }
+                })
                 // Only the fades are clipped, or they'd paint over the card's rounded corners.
                 // A clip on the list itself would mask all of it in every frame of the scroll.
                 .overlay(VStack(spacing: 0) {
@@ -385,6 +379,43 @@ struct MainView: View {
         }
         .frame(maxHeight: .infinity)
         .card()
+    }
+
+    /// Space at the list's sides: more around the cards, which have no boxes to set them apart.
+    private var sideInset: CGFloat { viewMode == .cards ? 14 : 8 }
+
+    /// Cards in equal-width columns, each the shape of its picture; the next card goes to the shortest column.
+    @ViewBuilder
+    private func cardColumns(_ rows: [CatalogRow]) -> some View {
+        if gridWidth > 0 {
+            // Wide gaps: the pictures stand on the page, not in a grid of boxes
+            let gap: CGFloat = 16, lineGap: CGFloat = 18
+            let count = Masonry.columnCount(width: gridWidth, spacing: gap)
+            let columnWidth = (gridWidth - gap * CGFloat(count - 1)) / CGFloat(count)
+            let shapes = rows.map { model.cardShape(of: $0) }
+            // The picture, then the name under it at a fixed height
+            let heights = rows.indices.map { columnWidth / shapes[$0].card + PluginCardView.captionHeight(rows[$0]) }
+            let columns = Masonry.columns(heights: heights, count: count, spacing: lineGap)
+            // Each column's last cards grow a little so the gallery ends on one line
+            let extra = Masonry.bottomFill(heights: heights, columns: columns, spacing: lineGap)
+            let ratios = Dictionary(rows.indices.map { index in
+                (rows[index].id, columnWidth / (columnWidth / shapes[index].card + extra[index]))
+            }, uniquingKeysWith: { first, _ in first })
+            // Cards go by their row, so a filter moves them instead of handing each slot another plugin
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(0..<count, id: \.self) { c in
+                    LazyVStack(spacing: lineGap) {
+                        ForEach(columns[c].map { rows[$0] }) { row in
+                            let shape = model.cardShape(of: row)
+                            PluginCardView(row: row, model: model, state: model.state(of: row), t: t,
+                                           ratio: ratios[row.id] ?? shape.card, pictureRatio: shape.picture).equatable()
+                        }
+                    }
+                    // Share the width rather than hold the measured one, so the grid can always shrink
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                }
+            }
+        }
     }
 
     /// Says why there's nothing, and offers the way back when a search or filter is the reason.
@@ -477,5 +508,45 @@ struct MainView: View {
             }
         }
         .buttonStyle(PointerButtonStyle())
+    }
+}
+
+/// A job's progress under the filters. It watches only the job's steps, so the window isn't drawn
+/// again for each of them.
+private struct ProgressLine<Accessory: View>: View {
+    @ObservedObject var live: LiveProgress
+    let label: (CheckProgress) -> String
+    let accessory: Accessory
+
+    init(live: LiveProgress, label: @escaping (CheckProgress) -> String, @ViewBuilder accessory: () -> Accessory) {
+        self.live = live
+        self.label = label
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        if let progress = live.step {
+            VStack(spacing: 6) {
+                HStack {
+                    Text(label(progress))
+                        .font(.system(size: 12))
+                        .foregroundColor(.label)
+                        .lineLimit(1)
+                    Spacer()
+                    accessory
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.inset)
+                        Capsule()
+                            .fill(accentGradient)
+                            .frame(width: max(4, geo.size.width * CGFloat(progress.done) / CGFloat(max(progress.total, 1))))
+                    }
+                }
+                .frame(height: 3)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
     }
 }

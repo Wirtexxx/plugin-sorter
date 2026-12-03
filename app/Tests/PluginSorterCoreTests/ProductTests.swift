@@ -266,6 +266,30 @@ private func plugin(_ bundles: [PluginBundle]) -> ManagedPlugin {
         return model
     }
 
+    @Test @MainActor func aBurstOfChangesRedrawsOnce() async throws {
+        let model = model()
+        var sent = 0
+        let watch = model.objectWillChange.sink { sent += 1 }
+        for _ in 0..<50 { model.manager.objectWillChange.send() }
+        #expect(sent == 1)                // the first change shows at once
+        await wait { sent == 2 }          // the rest of the burst still gets through, once
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(sent == 2)
+        model.labels.objectWillChange.send()
+        #expect(sent == 3)                // a change after a quiet spell shows at once
+        _ = watch
+    }
+
+    @Test @MainActor func gearMenuTargetsAreBuiltOnce() {
+        let model = model()
+        _ = model.shotTargets
+        _ = model.shotTargets
+        #expect(model.shotTargetBuilds == 1)
+        model.manager.plugins = model.manager.plugins
+        _ = model.shotTargets
+        #expect(model.shotTargetBuilds == 2)
+    }
+
     @Test func noFLDatabaseMeansNoFLInTheWindow() {
         #expect(!model().usesFL)
     }
@@ -279,6 +303,22 @@ private func plugin(_ bundles: [PluginBundle]) -> ManagedPlugin {
 
     @Test func tasksDontWaitForFL() {
         #expect(model().tasksAllDone)
+    }
+
+    @Test @MainActor func aCardOfOursIsAPictureLeftUntilLookedUp() {
+        let pictures = FLLibrary(demo: true, local: LocalPictures(directory: dir.path("p")))
+        let model = AppModel(sorter: Sorter(demo: true), manager: ManagerLibrary(demo: true, cache: CheckCache(url: dir.path("c.json"))),
+                             favorites: FavoritesLibrary(demoEntries: [], favorites: [], storage: dir.path("fav")),
+                             pictures: pictures, known: KnownPlugins(url: dir.path("k.json")),
+                             labels: UserLabels(url: dir.path("l.json")), vault: LicenseVault(store: NoSecrets()))
+        let card = FLPlugin(fst: URL(fileURLWithPath: "/db/Effects/CLA-76 Stereo.fst"), title: "CLA-76 Stereo",
+                            info: FSTInfo(name: "WaveShell1-VST3 17.1", vendor: "Waves", path: ""), hasPicture: true, source: .card)
+        let none = FLPlugin(fst: URL(fileURLWithPath: "/db/Effects/OTT.fst"), title: "OTT",
+                            info: FSTInfo(name: "OTT", vendor: "Xfer", path: ""), hasPicture: false, source: nil)
+        pictures.plugins = [card, none]
+        #expect(model.picturesLeft == 2)
+        pictures.markChecked([card])
+        #expect(model.picturesLeft == 1)
     }
 }
 

@@ -1,8 +1,13 @@
 import AppKit
 
 enum Thumbnail {
-    /// Captures are handed from the helper to the app at this size, plenty for a 160 px card.
-    static let captureSize = CGSize(width: 640, height: 640)
+    /// Captures are handed from the helper to the app at this size: the plugin's window as drawn on a Retina
+    /// screen, so a tall plugin stays sharp in a card and in the panel. 640 used to be the limit.
+    static let captureSize = CGSize(width: 2000, height: 2000)
+    /// The longest side of shots taken under the old limit, which were scaled down to it.
+    static let oldCaptureSide: CGFloat = 640
+    /// Full-size shots for the shared picture database.
+    static let databaseSize = CGSize(width: 2000, height: 2000)
 
     static func png(_ image: CGImage, fitting box: CGSize) -> Data? {
         let w = CGFloat(image.width), h = CGFloat(image.height)
