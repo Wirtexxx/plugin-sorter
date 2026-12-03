@@ -1,29 +1,5 @@
 import Foundation
 
-enum ManagerStatus: Equatable {
-    case idle
-    case checked(ok: Int, warnings: Int, failed: Int)
-    case trashed(Int)
-    /// A job that went through in part: how much, and what stayed.
-    case partly(done: Int, failed: [String])
-    /// The list was saved to a file: how many plugins it has.
-    case exported(Int)
-    /// Plugins turned off (`disabled`) or on again.
-    case toggled(disabled: Bool, count: Int)
-    case fixed
-    /// The star of a plugin FL has not scanned yet.
-    case notSeenByFL
-    case cancelled
-    case failed(String)
-}
-
-/// How far the background check has got.
-struct CheckProgress: Equatable {
-    let done: Int
-    let total: Int
-    let current: String
-}
-
 /// Every installed plugin, its check results and deletion. Plugins are checked automatically in the
 /// background; results are saved, so only new and updated plugins are checked again.
 final class ManagerLibrary: ObservableObject {
@@ -44,25 +20,25 @@ final class ManagerLibrary: ObservableObject {
     private var sizeGeneration = 0
 
     /// Set while the background check runs.
-    @Published private(set) var isChecking = false
+    @Published var isChecking = false
     /// The plugin being checked now, watched only by the line that shows it.
     let live = LiveProgress()
 
-    private let queue = DispatchQueue(label: "plugin-sorter.manager", qos: .userInitiated)
-    private let checkQueue = DispatchQueue(label: "plugin-sorter.checks", qos: .utility)
-    private let cache: CheckCache
-    private let demo: Bool
-    private let runner: Sorter.Runner
+    let queue = DispatchQueue(label: "plugin-sorter.manager", qos: .userInitiated)
+    let checkQueue = DispatchQueue(label: "plugin-sorter.checks", qos: .utility)
+    let cache: CheckCache
+    let demo: Bool
+    let runner: Sorter.Runner
     private let inventory: () -> [ManagedPlugin]
-    private let checker: (PluginBundle) -> [Issue]
-    private let trasher: (URL) throws -> Void
-    private let userRoot: URL
+    let checker: (PluginBundle) -> [Issue]
+    let trasher: (URL) throws -> Void
+    let userRoot: URL
     // Owned by the main thread
-    private var queued: [PluginBundle] = []
-    private var forgotten: Set<String> = []
-    private var checkRunning = false
-    private var batchDone = 0
-    private var batchTotal = 0
+    var queued: [PluginBundle] = []
+    var forgotten: Set<String> = []
+    var checkRunning = false
+    var batchDone = 0
+    var batchTotal = 0
     private var afterScan: [() -> Void] = []
     private let afterScanLock = NSLock()
     private let scans = ScanGate()
@@ -235,244 +211,5 @@ final class ManagerLibrary: ObservableObject {
                 finished.forEach { $0() }
             }
         }
-    }
-
-    // MARK: - Background checks
-
-    /// Queues every bundle that was never checked or changed since.
-    func checkInBackground(saved: [String: [Issue]]) {
-        guard !demo else { return }
-        let waiting = Set(queued.map(\.id))
-        // Problems already certain from the files (an AU in a subfolder) need no check
-        enqueue(CheckCache.pending(plugins.flatMap(\.activeBundles), saved: saved, forgotten: forgotten)
-            .filter { !waiting.contains($0.id) && results[$0.id] != .running && PluginChecker.knownIssues($0) == nil })
-    }
-
-    /// Checks these plugins again even if a saved result exists.
-    func recheck(_ targets: [ManagedPlugin]) {
-        let waiting = Set(queued.map(\.id))
-        enqueue(targets.flatMap(\.activeBundles).filter { !waiting.contains($0.id) && results[$0.id] != .running })
-    }
-
-    /// Forgets every saved result and checks everything again.
-    func recheckAll() {
-        cache.clear()
-        queued.removeAll()
-        results = results.filter { $0.value == .running }
-        checkInBackground(saved: [:])
-    }
-
-    /// Takes bundles out of the queue, e.g. before they are moved to the Trash.
-    func forget(_ bundles: [PluginBundle]) {
-        let ids = Set(bundles.map(\.id))
-        forgotten.formUnion(ids)
-        queued.removeAll { ids.contains($0.id) }
-    }
-
-    private func enqueue(_ bundles: [PluginBundle]) {
-        guard !bundles.isEmpty else { return }
-        if !checkRunning {
-            batchDone = 0
-            batchTotal = 0
-        }
-        queued += bundles
-        batchTotal += bundles.count
-        if !checkRunning { checkNext() }
-    }
-
-    private func checkNext() {
-        guard !queued.isEmpty else {
-            checkRunning = false
-            isChecking = false
-            live.step = nil
-            return
-        }
-        checkRunning = true
-        let bundle = queued.removeFirst()
-        results[bundle.id] = .running
-        if !isChecking { isChecking = true }
-        live.step = CheckProgress(done: batchDone, total: batchTotal,
-                                  current: bundle.url.deletingPathExtension().lastPathComponent)
-        checkQueue.async {
-            let gone = !FileManager.default.fileExists(atPath: bundle.url.path)
-            let issues = gone ? nil : self.checker(bundle)
-            if let issues = issues { self.cache.store(issues, for: bundle) }
-            DispatchQueue.main.async {
-                self.batchDone += 1
-                if let issues = issues, !self.forgotten.contains(bundle.id) {
-                    self.results[bundle.id] = .done(issues)
-                } else {
-                    self.results[bundle.id] = nil
-                }
-                self.checkNext()
-            }
-        }
-    }
-
-    /// Turns a plugin off, moving its files to Disabled/ where no host looks, or on again. Nothing is deleted.
-    func setDisabled(_ plugin: ManagedPlugin, _ disabled: Bool) {
-        let targets = disabled ? plugin.activeBundles : plugin.bundles.filter(\.isDisabled)
-        guard !busy, !targets.isEmpty else { return }
-        forget(targets)
-        busy = true
-        let own = targets.filter(\.isUserLevel)
-        let shared = targets.filter { !$0.isUserLevel }
-        let userRoot = self.userRoot
-        queue.async {
-            var done = 0
-            var failed: [String] = []
-            for bundle in own {
-                do {
-                    try UserPlugins.setDisabled(bundle, disabled, root: userRoot)
-                    done += 1
-                } catch {
-                    failed.append(bundle.displayPath)
-                }
-            }
-            var result: Shell.Result?
-            if !shared.isEmpty {
-                let run = self.runner([disabled ? "--disable" : "--enable"] + shared.map(\.url.path), true, Shell.ownerEnv)
-                done += Self.lines(run, disabled ? "disabled: " : "enabled: ").count
-                failed += Self.failures(run)
-                result = run
-            }
-            if own.contains(where: { $0.format == .au }) { _ = self.runner(["--reset-au"], false, Shell.ownerEnv) }
-            let status = Self.outcome(done: done, failed: failed, result: result, success: .toggled(disabled: disabled, count: done))
-            DispatchQueue.main.async {
-                self.busy = false
-                self.status = status
-                self.scan()
-            }
-        }
-    }
-
-    /// Removes a plugin with what it left behind, all after one administrator password: its files, the
-    /// chosen leftovers in the shared folders and the installer receipts that nothing else needs.
-    /// Leftovers in the user's own folders go to the Trash afterwards, without the dialog, and only when
-    /// the plugin's files are gone: otherwise it would stay installed without its settings.
-    func uninstall(_ plugin: ManagedPlugin, leftovers: [Leftover], receipts: [Receipt]) {
-        guard !busy else { return }
-        forget(plugin.bundles)
-        busy = true
-        let home = NSHomeDirectory() + "/"
-        let ownLeftovers = leftovers.filter { $0.url.path.hasPrefix(home) }
-        let sharedLeftovers = leftovers.filter { !$0.url.path.hasPrefix(home) }
-        let ownBundles = plugin.bundles.filter(\.isUserLevel)
-        let sharedBundles = plugin.bundles.filter { !$0.isUserLevel }
-        var args: [String] = []
-        if !sharedBundles.isEmpty { args += ["--trash"] + sharedBundles.map(\.url.path) }
-        if !sharedLeftovers.isEmpty { args += ["--trash-data"] + sharedLeftovers.map(\.url.path) }
-        if !receipts.isEmpty { args += ["--forget-receipt"] + receipts.map(\.id) }
-        queue.async {
-            var done = 0
-            var failed: [String] = []
-            for bundle in ownBundles { self.trashOwn(bundle.url, &done, &failed) }
-            var result: Shell.Result?
-            if !args.isEmpty {
-                let run = self.runner(args, true, Shell.ownerEnv)
-                done += Self.lines(run, "trashed: ").count + Self.lines(run, "trashed-data: ").count
-                failed += Self.failures(run)
-                Uninstall.dropFromCache(Set(Self.lines(run, "forgot: ")))
-                result = run
-            }
-            if failed.isEmpty, result?.succeeded ?? true {
-                for item in ownLeftovers { self.trashOwn(item.url, &done, &failed) }
-            }
-            let status = Self.outcome(done: done, failed: failed, result: result, success: .trashed(done))
-            DispatchQueue.main.async {
-                self.busy = false
-                self.status = status
-                self.scan()
-            }
-        }
-    }
-
-    /// Moves the bundles to the Trash, through the administrator dialog when they need it.
-    func trash(_ bundles: [PluginBundle]) {
-        guard !busy, !bundles.isEmpty else { return }
-        forget(bundles)
-        busy = true
-        let own = bundles.filter(\.isUserLevel)
-        let shared = bundles.filter { !$0.isUserLevel }
-        queue.async {
-            var done = 0
-            var failed: [String] = []
-            for bundle in own { self.trashOwn(bundle.url, &done, &failed) }
-            var result: Shell.Result?
-            if !shared.isEmpty {
-                let run = self.runner(["--trash"] + shared.map(\.url.path), true, Shell.ownerEnv)
-                done += Self.lines(run, "trashed: ").count
-                failed += Self.failures(run)
-                result = run
-            }
-            let status = Self.outcome(done: done, failed: failed, result: result, success: .trashed(done))
-            DispatchQueue.main.async {
-                self.busy = false
-                self.status = status
-                self.scan()
-            }
-        }
-    }
-
-    private func trashOwn(_ url: URL, _ done: inout Int, _ failed: inout [String]) {
-        do {
-            try trasher(url)
-            done += 1
-        } catch {
-            failed.append(url.path)
-        }
-    }
-
-    // MARK: - Reading what the script did
-
-    /// What follows `prefix` on the lines that start with it.
-    private static func lines(_ result: Shell.Result, _ prefix: String) -> [String] {
-        result.output.split(separator: "\n").filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
-    }
-
-    /// What the script says it didn't do.
-    private static func failures(_ result: Shell.Result) -> [String] {
-        lines(result, "failed: ") + lines(result, "skip: ")
-    }
-
-    /// The status of a job that may have done part of its work. `result` is nil when no script was needed.
-    static func outcome(done: Int, failed: [String], result: Shell.Result?, success: ManagerStatus) -> ManagerStatus {
-        if let result = result, result.cancelled, done == 0 { return .cancelled }
-        if !failed.isEmpty { return done > 0 ? .partly(done: done, failed: failed) : .failed(failed.joined(separator: "\n")) }
-        if let result = result, !result.succeeded { return result.cancelled ? .partly(done: done, failed: []) : .failed(result.error) }
-        return success
-    }
-}
-
-/// Plugins in ~/Library/Audio/Plug-Ins belong to the user, and the root script stays out of them.
-enum UserPlugins {
-    /// Moves a bundle to `root`/Disabled or back. Nothing is overwritten.
-    static func setDisabled(_ bundle: PluginBundle, _ disabled: Bool, root: URL) throws {
-        let target: URL
-        if disabled {
-            let relative = String(bundle.url.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
-            target = root.appendingPathComponent(PluginInventory.disabledFolder, isDirectory: true).appendingPathComponent(relative)
-        } else {
-            target = bundle.enabledURL
-        }
-        try relocate(from: bundle.url, to: target)
-    }
-
-    static func relocate(from: URL, to: URL) throws {
-        let fm = FileManager.default
-        guard !fm.fileExists(atPath: to.path) else { throw CocoaError(.fileWriteFileExists) }
-        try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: from, to: to)
-    }
-
-    static func unquarantine(_ url: URL) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        process.arguments = ["-dr", "com.apple.quarantine", url.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard getxattr(url.path, "com.apple.quarantine", nil, 0, 0, 0) < 0 else { throw CocoaError(.fileWriteNoPermission) }
     }
 }
