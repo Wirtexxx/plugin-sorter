@@ -32,13 +32,13 @@ Two things follow:
 | `App/` | The app's entry point and its root view. |
 | `Views/<area>/` | SwiftUI views. They read published state from a view model and call its methods; they hold no business logic. |
 | `ViewModels/` | `ObservableObject` classes the views observe (`AppModel`, `ManagerLibrary`, `FLLibrary`, `Sorter`…). They turn what the services return into state. |
-| `Models/` | Plain data: structs, enums, and the small stores that keep it between launches. |
-| `Services/<area>/` | Everything that touches the disk, other processes, FL Studio or the network. |
+| `Models/` | Plain data: structs, enums, and the small stores that save it as JSON between launches (`CheckCache`, `PluginTags`, `KnownPlugins`). |
+| `Services/<area>/` | Code whose job is to reach the disk, other processes, FL Studio or the network. |
 | `Helper/` | Code that runs inside the helper process. |
 | `Resources/` | The look (`Theme`, `Design`) and the translations (`L10n`: English, Russian, Ukrainian, German). |
 | `Utilities/` | Small, general pieces: `JSONStore`, `Scheduling`, scrolling. |
 
-**Where does a new file go?** A `View` goes to `Views/<area>/`. An `ObservableObject` that views observe goes to `ViewModels/`. Plain data goes to `Models/`. Code that touches the disk, a process, FL Studio or the network goes to `Services/<area>/`. A file that mixes layers goes where its main type belongs.
+**Where does a new file go?** A `View` goes to `Views/<area>/`. An `ObservableObject` that views observe goes to `ViewModels/`. Plain data goes to `Models/`. Code that touches the disk, a process, FL Studio or the network goes to `Services/<area>/`. A file that mixes layers goes where its main type belongs: that is why the JSON stores sit with their data in `Models/`, and why `UserPlugins`, which moves files in the user's own folder, lives next to `ManagerLibrary`.
 
 A file should stay under about 400 lines. When a type grows past that, split it into extensions along its natural seams (`AppModel+Rows.swift`). `L10n.swift`, a table of translations, is the exception.
 
@@ -56,7 +56,8 @@ Each row lists the files for one part of the product, with paths relative to `ap
 | **Cleanup and uninstall** | `Views/Cleanup/CleanupSheet.swift`, `UninstallSheet.swift` | | | `Services/Cleanup/Cleanup.swift`, `Uninstall.swift` | `CleanupTests`, `UninstallTests` |
 | **FL Studio** | | `ViewModels/FLLibrary.swift`, `FavoritesLibrary.swift`, `AppModel+FL.swift` | | `Services/FLStudio/FLDatabase.swift`, `FLFavorites.swift`, `FLCategories.swift`, `FLStudio.swift` | `FLDatabaseTests`, `FavoritesTests`, `CategoryTests` |
 | **Settings and look** | `Views/Settings/SettingsView.swift` | | | | `ScrollGlideTests` |
-| **App shell and shared** | `App/ContentView.swift`, `App/PluginSorterApp.swift` | | | `Resources/Theme.swift`, `Design.swift`, `L10n.swift`; `Utilities/JSONStore.swift`, `Scheduling.swift`, `ScrollGlide.swift`, `SmoothScroll.swift` | `JSONStoreTests`, `LayoutTests` |
+
+Shared by every area: `App/ContentView.swift`, `App/PluginSorterApp.swift` (the window and the entry point); `Resources/Theme.swift`, `Design.swift`, `L10n.swift` (the look and the translations); `Utilities/JSONStore.swift`, `Scheduling.swift`, `ScrollGlide.swift`, `SmoothScroll.swift`. Their tests are `JSONStoreTests` and `LayoutTests`.
 
 ## How a scan flows
 
@@ -66,14 +67,15 @@ Each row lists the files for one part of the product, with paths relative to `ap
 4. `ManagerLibrary.checkInBackground` works through the plugins one at a time. `PluginChecker` starts the helper through `Helper`, which loads the plugin with a time limit. The result goes back to the cache and the list.
 5. `AppModel.allRows` joins each plugin's files with what FL Studio knows about it (`PluginCatalog` rows), and the views draw them.
 
-Acting on a plugin (sorting, disabling, uninstalling) goes the other way: a view calls the view model, which calls `Shell` or `Uninstall`, which changes the disk. The list is scanned again afterwards.
+Acting on a plugin (sorting, disabling, uninstalling) goes the other way: a view calls the view model. For the system plugin folder the view model asks `Shell` to run the script; for plugins in the user's own folder it moves or trashes them itself. `Uninstall` only finds an installer's leftovers and receipts: the removal still runs through the script. The list is scanned again afterwards.
 
 ## Where state is kept
 
 | What | Where |
 |---|---|
 | Check results, categories, labels, plugins already seen, FL categories and picture records, the pictures taken by the app | `~/Library/Application Support/Plugin Sorter/` (`checks.json`, `plugin-tags.json`, `labels.json`, `known-plugins.json`, `fl-categories.json`, `fl-pictures.json`, `keep.txt`, `Pictures/`, `Removed favorites/`) |
-| Small copies of pictures for the cards | `~/Library/Caches/Plugin Sorter/` |
+| Small copies of pictures for the cards | `~/Library/Caches/Plugin Sorter/Thumbnails 2/` |
+| Preferences: language, colour skin, list or card view, author tools | `UserDefaults` (`language`, `skin`, `viewMode`, `authorTools`) |
 | Licence details the user chooses to keep | The macOS Keychain (`LicenseVault`) |
 | FL Studio's own plugin database | `~/Documents/Image-Line/FL Studio/Presets/Plugin database` |
 | The shared picture database | Downloaded from a public GitHub repository; see `PictureDatabase.swift` |
@@ -82,7 +84,7 @@ JSON files are read and written through `JSONStore`. A file that cannot be read 
 
 ## Rules that keep it safe
 
-- **Only the script touches plugin folders.** No other code moves or deletes plugin files.
+- **Only the script touches `/Library/Audio/Plug-Ins`.** Plugins in the user's own `~/Library/Audio/Plug-Ins` are moved or trashed by the app itself (`UserPlugins` in `ManagerLibrary+Script.swift`, and `ManagerLibrary.trash`). No other code moves or deletes plugin files.
 - **Plugins load only in the helper.** Everything that starts it goes through `Helper.swift`, and every helper ends itself after a time limit.
 - **Tests never touch the real system.** They build a temporary tree and run the script against it through `PLUGIN_SORT_ROOT`, and they give FL code a temporary folder. Tests must not depend on the machine's screen scale, macOS version or user folders.
 
