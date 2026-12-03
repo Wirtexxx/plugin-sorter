@@ -43,4 +43,10 @@ struct LayoutTests {
         }
         #expect(long.isEmpty, "\(long)")
     }
+
+    @Test func buildScriptNeverLooksForSourcesAtTheRoot() throws {
+        // Nothing sits directly in Sources any more: a glob there finds no file, and the screenshot build breaks
+        let script = try String(contentsOf: app.appendingPathComponent("build.sh"), encoding: .utf8)
+        #expect(!script.contains("Sources/*.swift"))
+    }
 }

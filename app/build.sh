@@ -95,8 +95,10 @@ codesign --force -s - "$NEW"
 if [ "${1:-}" = "--screenshot" ]; then
   echo "› Rendering screenshot"
   # every app source except the @main entry point, which the snapshot tool replaces
+  SNAPSHOT_SOURCES=()
+  for file in "${SOURCES[@]}"; do [ "$file" = Sources/App/PluginSorterApp.swift ] || SNAPSHOT_SOURCES+=("$file"); done
   swiftc -parse-as-library -target "$(uname -m)-apple-macos$TARGET_MACOS" \
-    $(ls Sources/*.swift | grep -v PluginSorterApp.swift) tools/snapshot.swift -o build/snapshot
+    "${SNAPSHOT_SOURCES[@]}" tools/snapshot.swift -o build/snapshot
   mkdir -p ../docs
   build/snapshot ../docs/screenshot.png en main
   build/snapshot ../docs/screenshot-expanded.png en main-expanded
