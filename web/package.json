@@ -11,10 +11,10 @@
     "audit": "node tests/audit.mjs"
   },
   "devDependencies": {
-    "@fontsource-variable/manrope": "^5.3.0",
-    "chrome-launcher": "^1.2.2",
-    "lighthouse": "^13.6.0",
-    "playwright": "^1.64.1",
-    "sharp": "^0.35.5"
+    "@fontsource-variable/manrope": "^6.0.0",
+    "chrome-launcher": "^1.2.3",
+    "lighthouse": "^13.9.1",
+    "playwright": "^1.66.1",
+    "sharp": "^0.35.6"
   }
 }
